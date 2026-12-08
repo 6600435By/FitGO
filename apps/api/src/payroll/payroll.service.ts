@@ -1486,7 +1486,50 @@ export class PayrollService {
         },
         include: { client: true },
       });
-      const controlBookings = fitgoPts.filter(
+      // Late debt pay: session last month, ClubRevenue.paidAt in this period.
+      const paidInPeriod = await this.prisma.clubRevenueEntry.findMany({
+        where: {
+          clubId,
+          isActive: true,
+          paidAt: { gte: fromD, lte: toD },
+          OR: [
+            { operationType: 'payment' },
+            { operationType: 'sale' },
+          ],
+        },
+        select: { documentId: true, externalId: true, paidAt: true },
+        take: 2000,
+      });
+      const paidDocIds = [
+        ...new Set(
+          paidInPeriod
+            .flatMap((r) => [r.documentId, r.externalId])
+            .filter((id): id is string => Boolean(id?.trim())),
+        ),
+      ];
+      const latePaidBookings =
+        paidDocIds.length === 0
+          ? []
+          : await this.prisma.personalTrainingBooking.findMany({
+              where: {
+                trainerId: performerId,
+                startAt: { lt: fromD },
+                linkedDocExternalId: { in: paidDocIds },
+                status: {
+                  in: [
+                    PersonalBookingStatus.CONFIRMED,
+                    PersonalBookingStatus.COMPLETED,
+                  ],
+                },
+                isComplimentary: false,
+              },
+              include: { client: true },
+            });
+      const fitgoPtsById = new Map(fitgoPts.map((b) => [b.id, b]));
+      for (const b of latePaidBookings) {
+        if (!fitgoPtsById.has(b.id)) fitgoPtsById.set(b.id, b);
+      }
+      const controlBookings = [...fitgoPtsById.values()].filter(
         (b) =>
           isPtControlEraBooking(b.createdAt) &&
           !isPersonalPtBooking(
@@ -1497,7 +1540,16 @@ export class PayrollService {
             },
           ),
       );
-      for (const b of controlBookings) fitgoPtControlIds.add(b.id);
+      // NO_PHONE must not own the hour (would suppress a real 1C visit) or earn.
+      for (const b of controlBookings) {
+        if (
+          b.clientIssue === 'NO_PHONE' ||
+          (!b.client.phoneNormalized && !b.client.phone)
+        ) {
+          continue;
+        }
+        fitgoPtControlIds.add(b.id);
+      }
 
       if (controlBookings.length > 0) {
         const approvals = await this.prisma.sessionApproval.findMany({
@@ -1545,6 +1597,12 @@ export class PayrollService {
         }
 
         for (const b of controlBookings) {
+          if (
+            b.clientIssue === 'NO_PHONE' ||
+            (!b.client.phoneNormalized && !b.client.phone)
+          ) {
+            continue;
+          }
           const approval = approvalByBooking.get(b.id);
           const eligible = approval
             ? isSessionPayrollEligible(approval)

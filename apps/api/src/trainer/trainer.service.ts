@@ -14,11 +14,14 @@ import {
 import type { JwtPayload } from '../auth/jwt.strategy';
 import { requireClubId } from '../auth/require-club-id';
 import { ClientProfileService } from '../client/client-profile.service';
+import { ClientPhoneLookupService } from '../common/client-phone-lookup.service';
+import { PtClientCardService } from '../common/pt-client-card.service';
 import { ClubMembershipService } from '../common/club-membership.service';
 import { FormaScheduleCacheService } from '../club-schedule/forma-schedule-cache.service';
 import { staffOwnsScheduleSlot } from '../club-schedule/trainer-schedule.helpers';
 import { addMoscowDays, moscowDayKey } from '../club-sync/moscow-time';
 import { VisitSyncService } from '../engagement/visit-sync.service';
+import { FitnessService } from '../fitness/fitness.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ServiceUsageService } from '../service-usage/service-usage.service';
@@ -37,6 +40,9 @@ export class TrainerService {
     private readonly serviceUsage: ServiceUsageService,
     private readonly formaCache: FormaScheduleCacheService,
     private readonly ledger: TrainerLedgerService,
+    private readonly phoneLookup: ClientPhoneLookupService,
+    private readonly fitness: FitnessService,
+    private readonly cards: PtClientCardService,
   ) {}
 
   /** Group classes from ClubScheduleSlot (filled by club-sync) — no live Forma. */
@@ -241,7 +247,39 @@ export class TrainerService {
     });
 
     const clubId = membershipRow?.clubId ?? user.clubId;
-    const extId = membershipRow?.externalId ?? client.externalId ?? undefined;
+    let extId = membershipRow?.externalId ?? client.externalId ?? undefined;
+
+    // Phone present but no 1C card yet — resolve once on open (trainer club abo).
+    if (
+      clubId &&
+      !extId &&
+      (client.phoneNormalized || client.phone)
+    ) {
+      try {
+        const found = await this.phoneLookup.lookupByPhone(
+          user,
+          client.phoneNormalized || client.phone || '',
+          {
+            allowUserExternalIdWrite: false,
+            allowUserFioWrite: true,
+          },
+        );
+        if (found.externalId) {
+          extId = found.externalId;
+          if (
+            !client.externalId &&
+            (await this.cards.canWriteExternalId(found.externalId, client.id))
+          ) {
+            await this.prisma.user.update({
+              where: { id: client.id },
+              data: { externalId: found.externalId },
+            });
+          }
+        }
+      } catch {
+        // Lookup failure must not block the card.
+      }
+    }
 
     let membershipValidUntil: string | undefined;
     let sessionsRemaining: number | undefined;
@@ -285,6 +323,32 @@ export class TrainerService {
             }
           }
           if (any) sessionsRemaining = sum;
+        }
+      } else {
+        // Snapshot not ready yet — one live packages pull for trainer card.
+        const provider = this.fitness.getProvider();
+        if (provider.getClientPackages) {
+          try {
+            const packs = await provider.getClientPackages(extId);
+            const active = (packs ?? []).find(
+              (p) =>
+                p.normalizedStatus === MembershipStatus.ACTIVE ||
+                p.normalizedStatus === MembershipStatus.FROZEN ||
+                (p.status ?? '').toUpperCase() === 'ACTIVE' ||
+                (p.status ?? '').toUpperCase() === 'FROZEN',
+            );
+            if (active) {
+              membershipName = active.name ?? membershipName;
+              membershipValidUntil = active.validUntil ?? undefined;
+              if (typeof active.visitsRemaining === 'number') {
+                sessionsRemaining = active.visitsRemaining;
+              }
+              membershipStatus =
+                active.normalizedStatus ?? membershipStatus;
+            }
+          } catch {
+            // ignore live pack failures
+          }
         }
       }
       const hall = await this.prisma.clubHallVisit.findFirst({

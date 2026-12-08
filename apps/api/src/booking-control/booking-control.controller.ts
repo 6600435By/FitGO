@@ -544,6 +544,32 @@ export class BookingControlController {
     return this.bookingControl.markPtNoBasis(user, body.bookingId ?? '');
   }
 
+  @Post('admin/booking-control/pt-phone')
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPER_ADMIN)
+  setPtPhoneAdmin(
+    @CurrentUser() user: JwtPayload,
+    @Body() body: { bookingId?: string; phone?: string },
+  ) {
+    return this.bookingControl.setPtClientPhone(
+      user,
+      body.bookingId ?? '',
+      body.phone ?? '',
+    );
+  }
+
+  @Post('admin/booking-control/pt-choose-client')
+  @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPER_ADMIN)
+  choosePtClientAdmin(
+    @CurrentUser() user: JwtPayload,
+    @Body() body: { bookingId?: string; clientId?: string },
+  ) {
+    return this.bookingControl.choosePtClientCard(
+      user,
+      body.bookingId ?? '',
+      body.clientId ?? '',
+    );
+  }
+
   @Post('admin/booking-control/spa-adopt-journal')
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.SUPER_ADMIN)
   adoptSpaJournalAdmin(
@@ -630,6 +656,32 @@ export class BookingControlController {
     @Body() body: { bookingId?: string },
   ) {
     return this.bookingControl.markPtNoBasis(user, body.bookingId ?? '');
+  }
+
+  @Post('super-admin/booking-control/pt-phone')
+  @Roles(UserRole.SUPER_ADMIN, UserRole.MANAGER)
+  setPtPhoneSuper(
+    @CurrentUser() user: JwtPayload,
+    @Body() body: { bookingId?: string; phone?: string },
+  ) {
+    return this.bookingControl.setPtClientPhone(
+      user,
+      body.bookingId ?? '',
+      body.phone ?? '',
+    );
+  }
+
+  @Post('super-admin/booking-control/pt-choose-client')
+  @Roles(UserRole.SUPER_ADMIN, UserRole.MANAGER)
+  choosePtClientSuper(
+    @CurrentUser() user: JwtPayload,
+    @Body() body: { bookingId?: string; clientId?: string },
+  ) {
+    return this.bookingControl.choosePtClientCard(
+      user,
+      body.bookingId ?? '',
+      body.clientId ?? '',
+    );
   }
 
   @Post('super-admin/booking-control/spa-adopt-journal')

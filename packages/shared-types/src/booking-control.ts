@@ -250,6 +250,23 @@ export interface PtLinkHint {
   candidates: PtLinkCandidate[];
 }
 
+/** FitGO people who already share one 1C card. Admin picks; we do not merge them. */
+export interface PtExternalIdCard {
+  userId: string;
+  name: string;
+  phone?: string;
+  current: boolean;
+  /** This FitGO card already stores the contested externalId. */
+  ownsExternalId: boolean;
+}
+
+export interface PtExternalIdConflict {
+  externalId: string;
+  oneCName?: string;
+  message: string;
+  cards: PtExternalIdCard[];
+}
+
 /**
  * Pull the package title from 1C paymentBasis
  * (e.g. `Членство "Курс массажа 5 (удален)" 72102 от 03.10.2025`).
@@ -406,6 +423,15 @@ export interface BookingControlDetail extends BookingControlListItem {
   spaLinkHint?: SpaLinkHint;
   /** Admin-only: FitGO PT document candidates / link status. */
   ptLinkHint?: PtLinkHint;
+  /** FitGO PT client phone (empty while the journal row is «Добавить телефон»). */
+  clientPhone?: string;
+  /** PtClientIssue on the FitGO PT booking, when this row is a journal card. */
+  clientIssue?: string;
+  /**
+   * One 1C card already belongs to more than one FitGO user.
+   * Admin chooses which card this booking stays on. Cards are not merged.
+   */
+  ptExternalIdConflict?: PtExternalIdConflict;
   /** When FitGO service title differs from the linked 1C visit title. */
   oneCTitle?: string;
   /** FitGO SpaService id — for nomenclature editor. */

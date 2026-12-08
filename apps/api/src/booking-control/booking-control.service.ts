@@ -87,6 +87,7 @@ import {
 import {
   canonicalPtDocId,
   expandTakenPtDocIds,
+  filterPtSaleCandidatesByLastNameSameDay,
   isUniqueSameDayPtPair,
   matchPtDocument,
   PT_DOC_LOOKAHEAD_DAYS,
@@ -118,6 +119,11 @@ import {
 } from '../payroll/spa-block-unit-price';
 import { sessionMatchesFlag } from '../discrepancies/discrepancies-predicates';
 import { ClientPhoneLookupService } from '../common/client-phone-lookup.service';
+import { PtClientCardService } from '../common/pt-client-card.service';
+import {
+  isCompleteBelarusMobile,
+  normalizePhone,
+} from '../common/phone.util';
 import { FitnessService } from '../fitness/fitness.service';
 import { matchOnexToScheduleSlots } from '../club-schedule/trainer-schedule.helpers';
 import { SessionApprovalService } from './session-approval.service';
@@ -223,6 +229,7 @@ export class BookingControlService {
     private readonly prisma: PrismaService,
     private readonly fitness: FitnessService,
     private readonly phoneLookup: ClientPhoneLookupService,
+    private readonly cards: PtClientCardService,
     private readonly classSessions: ClassSessionsSyncService,
     private readonly trainerPtSalesSync: TrainerPtSalesSyncService,
     private readonly clubRevenueSync: ClubRevenueSyncService,
@@ -2208,6 +2215,19 @@ export class BookingControlService {
       const oneCLinked = Boolean(
         b.linkedDocExternalId || b.crmDocRef || visitGlued,
       );
+      const ptExternalIdConflict = personal
+        ? undefined
+        : await this.cards.conflictForClient({
+            clubId,
+            client: {
+              id: b.client.id,
+              firstName: b.client.firstName,
+              lastName: b.client.lastName,
+              phone: b.client.phone,
+              phoneNormalized: b.client.phoneNormalized,
+              externalId: b.client.externalId,
+            },
+          });
 
       return {
         sessionKey,
@@ -2249,6 +2269,9 @@ export class BookingControlService {
         priceMinor: b.priceMinor ?? undefined,
         history,
         ptLinkHint,
+        clientPhone: b.client.phone ?? undefined,
+        clientIssue: b.clientIssue,
+        ptExternalIdConflict,
         trainerClubPersonal: personal || undefined,
         canTrainerDelete: canTrainerDelete || undefined,
       };
@@ -9739,10 +9762,13 @@ export class BookingControlService {
       linkedDocExternalId: string | null;
       crmDocRef: string | null;
       docAutoLinkBlocked: boolean;
+      clientIssue?: string | null;
       client: {
         externalId: string | null;
         firstName: string;
         lastName: string;
+        phone?: string | null;
+        phoneNormalized?: string | null;
       };
       trainer: {
         employeeCode: string | null;
@@ -9769,6 +9795,10 @@ export class BookingControlService {
         candidates: [],
       };
     }
+
+    const noPhone =
+      booking.clientIssue === 'NO_PHONE' ||
+      (!booking.client.phoneNormalized && !booking.client.phone);
 
     const from = new Date(booking.startAt);
     from.setUTCDate(from.getUTCDate() - PT_DOC_LOOKBACK_DAYS);
@@ -9799,6 +9829,7 @@ export class BookingControlService {
       paymentStatus: s.paymentStatus,
       amount: s.amount,
       serviceName: s.serviceName,
+      saleDocumentId: s.saleDocumentId,
     }));
 
     const takenIds = expandTakenPtDocIds(
@@ -9808,24 +9839,20 @@ export class BookingControlService {
       candidates,
     );
 
-    const match = matchPtDocument(
-      {
-        id: booking.id,
-        startAt: booking.startAt,
-        clientExternalId: booking.client.externalId,
-        clientName:
-          `${booking.client.lastName} ${booking.client.firstName}`.trim(),
-        trainerEmployeeCode: booking.trainer.employeeCode,
-        trainerExternalId: booking.trainer.externalId,
-        trainerName:
-          `${booking.trainer.lastName} ${booking.trainer.firstName}`.trim(),
-        linkedDocExternalId: booking.linkedDocExternalId,
-        crmDocRef: booking.crmDocRef,
-        isComplimentary: booking.isComplimentary,
-      },
-      candidates,
-      takenIds,
-    );
+    const matchInput = {
+      id: booking.id,
+      startAt: booking.startAt,
+      clientExternalId: booking.client.externalId,
+      clientName:
+        `${booking.client.lastName} ${booking.client.firstName}`.trim(),
+      trainerEmployeeCode: booking.trainer.employeeCode,
+      trainerExternalId: booking.trainer.externalId,
+      trainerName:
+        `${booking.trainer.lastName} ${booking.trainer.firstName}`.trim(),
+      linkedDocExternalId: booking.linkedDocExternalId,
+      crmDocRef: booking.crmDocRef,
+      isComplimentary: booking.isComplimentary,
+    };
 
     const toUi = (sale: PtSaleCandidate) => {
       const id = canonicalPtDocId(sale)!;
@@ -9833,10 +9860,16 @@ export class BookingControlService {
         sale.amount != null && Number.isFinite(Number(sale.amount))
           ? Number(sale.amount)
           : undefined;
+      const pay =
+        (sale.paymentStatus ?? '').toUpperCase() === 'DEBT'
+          ? 'долг'
+          : 'оплачено';
       const labelParts = [
         sale.serviceName?.trim() || 'ПТ',
+        sale.clientName?.trim() || null,
         sale.docRef && sale.docRef !== id ? `док. ${sale.docRef}` : null,
         amountMajor != null ? `${amountMajor.toFixed(2)} BYN` : null,
+        pay,
       ].filter(Boolean);
       return {
         externalId: id,
@@ -9847,6 +9880,38 @@ export class BookingControlService {
         employeeName: sale.employeeName ?? undefined,
       };
     };
+
+    // NO_PHONE: suggest by last name + same day only (never silent auto-link).
+    if (noPhone) {
+      const soft = filterPtSaleCandidatesByLastNameSameDay(
+        matchInput,
+        candidates,
+        takenIds,
+      );
+      if (soft.length === 1) {
+        return {
+          kind: 'SUGGESTED',
+          message:
+            'Похожая продажа за этот день — подтвердите («Это она») или укажите телефон',
+          candidates: [toUi(soft[0]!)],
+        };
+      }
+      if (soft.length > 1) {
+        const ranked = rankPtSaleCandidates(booking.startAt, soft);
+        return {
+          kind: 'AMBIGUOUS',
+          message: 'Несколько похожих продаж — выберите или укажите телефон',
+          candidates: ranked.map(toUi),
+        };
+      }
+      return {
+        kind: 'NONE',
+        message: 'Добавьте телефон или привяжите документ вручную',
+        candidates: [],
+      };
+    }
+
+    const match = matchPtDocument(matchInput, candidates, takenIds);
 
     if (match.kind === 'auto') {
       return {
@@ -9879,6 +9944,7 @@ export class BookingControlService {
     const clubId = requireClubId(user);
     const booking = await this.prisma.personalTrainingBooking.findFirst({
       where: { id: bookingId, trainer: { clubId } },
+      include: { client: true },
     });
     if (!booking) throw new NotFoundException('Запись ПТ не найдена');
     const rawId = docExternalId.trim();
@@ -9924,7 +9990,283 @@ export class BookingControlService {
         ...(sale?.paymentStatus !== 'DEBT' ? { paidAt: new Date() } : {}),
       },
     });
+
+    // «Это она»: pull phone / FIO from 1C via ClubRevenue.clientExternalId.
+    const needsPhone =
+      booking.clientIssue === 'NO_PHONE' ||
+      (!booking.client.phoneNormalized && !booking.client.phone);
+    if (needsPhone) {
+      await this.attachClientFromLinkedPtSale({
+        clubId,
+        bookingId,
+        trainerId: booking.trainerId,
+        shadowClientId: booking.clientId,
+        saleDocumentId: sale?.saleDocumentId ?? null,
+        saleExternalId: sale?.externalId ?? docId,
+        actor: user,
+      });
+    }
+
     await this.closePtSaleLinkAdminTasks(clubId, bookingId);
+    return this.detail(clubId, fitgoSessionKey('PT', bookingId));
+  }
+
+  /**
+   * After confirming a sale on a NO_PHONE booking: resolve client phone from
+   * ClubRevenue → 1C card and merge into roster (same rules as phone attach).
+   */
+  private async attachClientFromLinkedPtSale(input: {
+    clubId: string;
+    bookingId: string;
+    trainerId: string;
+    shadowClientId: string;
+    saleDocumentId: string | null;
+    saleExternalId: string;
+    actor: JwtPayload;
+  }) {
+    const revenue = await this.prisma.clubRevenueEntry.findFirst({
+      where: {
+        clubId: input.clubId,
+        isActive: true,
+        clientExternalId: { not: null },
+        OR: [
+          ...(input.saleDocumentId
+            ? [{ documentId: input.saleDocumentId }]
+            : []),
+          { externalId: input.saleExternalId },
+          { documentId: input.saleExternalId },
+        ],
+      },
+      select: { clientExternalId: true, clientName: true },
+      orderBy: { occurredAt: 'desc' },
+    });
+    const clientExt = revenue?.clientExternalId?.trim();
+    if (!clientExt) return;
+
+    const provider = this.fitness.getProvider();
+    let phone: string | undefined;
+    let firstName: string | undefined;
+    let lastName: string | undefined;
+    if (provider.getClientProfile) {
+      const profile = await provider
+        .getClientProfile(clientExt)
+        .catch(() => null);
+      phone = profile?.phone ?? undefined;
+      firstName = profile?.firstName ?? undefined;
+      lastName = profile?.lastName ?? undefined;
+    }
+
+    const shadow = await this.prisma.user.findUnique({
+      where: { id: input.shadowClientId },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        externalId: true,
+        phoneNormalized: true,
+      },
+    });
+    if (!shadow) return;
+
+    // externalId only if this FitGO user would be its only owner. FIO if last name matches.
+    const sameLast =
+      !lastName?.trim() ||
+      shadow.lastName.trim().toLowerCase().replace(/ё/g, 'е') ===
+        lastName.trim().toLowerCase().replace(/ё/g, 'е');
+
+    if (phone?.trim()) {
+      if (isCompleteBelarusMobile(phone)) {
+        const phoneNormalized = normalizePhone(phone);
+        const existing = await this.prisma.user.findFirst({
+          where: { phoneNormalized },
+          select: { id: true, externalId: true },
+        });
+        if (existing && existing.id !== shadow.id) {
+          await this.prisma.personalTrainingBooking.updateMany({
+            where: {
+              trainerId: input.trainerId,
+              clientId: shadow.id,
+            },
+            data: { clientId: existing.id },
+          });
+          const ext = await this.externalIdIfFree(
+            clientExt,
+            existing.id,
+            existing.externalId,
+          );
+          if (ext) {
+            await this.prisma.user.update({
+              where: { id: existing.id },
+              data: { externalId: ext },
+            });
+          }
+          const linked = Boolean(existing.externalId || ext);
+          await this.prisma.personalTrainingBooking.updateMany({
+            where: {
+              trainerId: input.trainerId,
+              clientId: existing.id,
+              clientIssue: 'NO_PHONE' as never,
+            },
+            data: {
+              clientIssue: (linked ? 'NONE' : 'CRM_UNMATCHED') as never,
+              clientIssueEscalated: false,
+            },
+          });
+          return;
+        }
+        const ext = await this.externalIdIfFree(
+          clientExt,
+          shadow.id,
+          shadow.externalId,
+        );
+        await this.prisma.user.update({
+          where: { id: shadow.id },
+          data: {
+            phone: phone.trim().startsWith('+')
+              ? `+${phoneNormalized}`
+              : phoneNormalized,
+            phoneNormalized,
+            ...(ext ? { externalId: ext } : {}),
+            ...(sameLast && firstName ? { firstName: firstName.trim() } : {}),
+            ...(sameLast && lastName ? { lastName: lastName.trim() } : {}),
+          },
+        });
+        const linked = Boolean(shadow.externalId || ext);
+        await this.prisma.personalTrainingBooking.updateMany({
+          where: {
+            trainerId: input.trainerId,
+            clientId: shadow.id,
+            OR: [
+              { clientIssue: 'NO_PHONE' as never },
+              { id: input.bookingId },
+            ],
+          },
+          data: {
+            clientIssue: (linked ? 'NONE' : 'CRM_UNMATCHED') as never,
+            clientIssueEscalated: false,
+          },
+        });
+        return;
+      }
+    }
+
+    // No phone from 1C — keep NO_PHONE. externalId only if nobody else has it.
+    const ext = await this.externalIdIfFree(
+      clientExt,
+      shadow.id,
+      shadow.externalId,
+    );
+    await this.prisma.user.update({
+      where: { id: shadow.id },
+      data: {
+        ...(ext ? { externalId: ext } : {}),
+        ...(sameLast && firstName ? { firstName: firstName.trim() } : {}),
+        ...(sameLast && lastName ? { lastName: lastName.trim() } : {}),
+      },
+    });
+  }
+
+  /** Write externalId only when this FitGO user would be its only owner. */
+  private async externalIdIfFree(
+    externalId: string,
+    userId: string,
+    current: string | null,
+  ): Promise<string | undefined> {
+    if (current?.trim()) return undefined;
+    if (await this.cards.canWriteExternalId(externalId, userId)) {
+      return externalId;
+    }
+    return undefined;
+  }
+
+  /** Admin: phone on the booking-control card. PERSONAL stays with the trainer. */
+  async setPtClientPhone(
+    user: JwtPayload,
+    bookingId: string,
+    phone: string,
+  ) {
+    const clubId = requireClubId(user);
+    const booking = await this.prisma.personalTrainingBooking.findFirst({
+      where: { id: bookingId, trainer: { clubId } },
+      include: { trainer: true },
+    });
+    if (!booking) throw new NotFoundException('Запись не найдена');
+    const personal = isPersonalPtBooking(
+      { ptFlow: booking.ptFlow },
+      {
+        trainerClub: booking.trainer.trainerClub,
+        trainerStaff: booking.trainer.trainerStaff,
+      },
+    );
+    if (personal) {
+      throw new BadRequestException(
+        'Личную запись тренера клуба админ не ведёт',
+      );
+    }
+    await this.cards.attachPhone({
+      actor: user,
+      clubId,
+      bookingId,
+      trainerId: booking.trainerId,
+      shadowClientId: booking.clientId,
+      phone,
+      requireOneC: false,
+      isLateAdd: booking.isLateAdd,
+    });
+    return this.detail(clubId, fitgoSessionKey('PT', bookingId));
+  }
+
+  /**
+   * Admin picked which existing FitGO card this booking belongs to.
+   * Does not merge the two people who share the 1C id.
+   */
+  async choosePtClientCard(
+    user: JwtPayload,
+    bookingId: string,
+    clientId: string,
+  ) {
+    const clubId = requireClubId(user);
+    const targetId = clientId.trim();
+    if (!targetId) throw new BadRequestException('Выберите карточку');
+    const booking = await this.prisma.personalTrainingBooking.findFirst({
+      where: { id: bookingId, trainer: { clubId } },
+      include: { trainer: true, client: true },
+    });
+    if (!booking) throw new NotFoundException('Запись не найдена');
+    const personal = isPersonalPtBooking(
+      { ptFlow: booking.ptFlow },
+      {
+        trainerClub: booking.trainer.trainerClub,
+        trainerStaff: booking.trainer.trainerStaff,
+      },
+    );
+    if (personal) {
+      throw new BadRequestException(
+        'Личную запись тренера клуба админ не ведёт',
+      );
+    }
+    const conflict = await this.cards.conflictForClient({
+      clubId,
+      client: {
+        id: booking.client.id,
+        firstName: booking.client.firstName,
+        lastName: booking.client.lastName,
+        phone: booking.client.phone,
+        phoneNormalized: booking.client.phoneNormalized,
+        externalId: booking.client.externalId,
+      },
+    });
+    const pick = conflict?.cards.find((c) => c.userId === targetId);
+    if (!pick || pick.current) {
+      throw new BadRequestException(
+        'Выберите другую карточку — текущие сами не склеиваются',
+      );
+    }
+    await this.cards.moveBooking({
+      bookingId,
+      trainerId: booking.trainerId,
+      toClientId: targetId,
+    });
     return this.detail(clubId, fitgoSessionKey('PT', bookingId));
   }
 
@@ -9935,11 +10277,20 @@ export class BookingControlService {
       where: { id: bookingId, trainer: { clubId } },
     });
     if (!booking) throw new NotFoundException('Запись ПТ не найдена');
+    const client = await this.prisma.user.findUnique({
+      where: { id: booking.clientId },
+      select: { phoneNormalized: true, phone: true },
+    });
+    const restoreNoPhone =
+      !client?.phoneNormalized && !client?.phone;
     await this.prisma.personalTrainingBooking.update({
       where: { id: bookingId },
       data: {
         docAutoLinkBlocked: true,
         linkedDocExternalId: null,
+        ...(restoreNoPhone
+          ? { clientIssue: 'NO_PHONE' as never, trustBand: 'AMBER' as never }
+          : {}),
       },
     });
     await this.closePtSaleLinkAdminTasks(clubId, bookingId);

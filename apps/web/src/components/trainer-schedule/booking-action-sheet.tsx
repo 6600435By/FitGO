@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { api } from '@/lib/api';
 import { getToken, getUser } from '@/lib/auth';
+import { isCompleteBelarusMobile, normalizePhone } from '@/lib/phone';
 
 const BUFFER_OPTS = [0, 15, 30, 60] as const;
 
@@ -66,6 +67,7 @@ export function BookingActionSheet({
   });
   const [bufferBefore, setBufferBefore] = useState(event.bufferBeforeMin ?? 0);
   const [bufferAfter, setBufferAfter] = useState(event.bufferAfterMin ?? 0);
+  const [phoneFix, setPhoneFix] = useState('+375');
 
   const filteredClients = useMemo(() => {
     const needle = clientQ.trim().toLowerCase();
@@ -117,9 +119,40 @@ export function BookingActionSheet({
           </p>
         ) : null}
         {event.clientIssue && event.clientIssue !== 'NONE' ? (
-          <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
-            Клиент не в 1С — ждёт привязки в справочнике.
-          </p>
+          <div className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+            <p>
+              {event.clientIssue === 'NO_PHONE'
+                ? 'Добавьте телефон клиента — без него запись не попадёт в зарплату.'
+                : 'Клиент не в 1С — ждёт привязки в справочнике.'}
+            </p>
+            {event.clientIssue === 'NO_PHONE' && event.bookingId ? (
+              <div className="flex flex-wrap gap-2">
+                <input
+                  className="input flex-1 text-sm text-white"
+                  inputMode="tel"
+                  placeholder="+375 / 80…"
+                  value={phoneFix}
+                  onChange={(e) => setPhoneFix(e.target.value)}
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={busy || !isCompleteBelarusMobile(phoneFix)}
+                  onClick={() =>
+                    run(() =>
+                      api.trainerPtCorrectPhone(
+                        getToken()!,
+                        event.bookingId!,
+                        normalizePhone(phoneFix),
+                      ),
+                    )
+                  }
+                >
+                  Сохранить телефон
+                </Button>
+              </div>
+            ) : null}
+          </div>
         ) : null}
 
         {event.bookingId && event.clientId ? (

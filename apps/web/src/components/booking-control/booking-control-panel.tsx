@@ -300,6 +300,16 @@ export type BookingControlApi = {
   ) => Promise<BookingControlDetail>;
   /** Admin: mark FitGO PT as no 1C basis (blocks auto-link). */
   markPtNoBasis?: (bookingId: string) => Promise<BookingControlDetail>;
+  /** Admin: save a phone on the FitGO PT card. */
+  setPtClientPhone?: (
+    bookingId: string,
+    phone: string,
+  ) => Promise<BookingControlDetail>;
+  /** Admin: move this booking onto an existing FitGO card. Does not merge people. */
+  choosePtClientCard?: (
+    bookingId: string,
+    clientId: string,
+  ) => Promise<BookingControlDetail>;
   /** Payroll line under «На проверке» (held from motivation). */
   payrollHoldPreview?: (sessionKey: string) => Promise<{
     line: string;
@@ -1069,6 +1079,8 @@ export function BookingControlPanel({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [approvalNotesOpen, setApprovalNotesOpen] = useState(false);
   const [linkPhone, setLinkPhone] = useState('');
+  const [ptPhone, setPtPhone] = useState('');
+  const [ptPhoneBusy, setPtPhoneBusy] = useState(false);
   const [linkGuestName, setLinkGuestName] = useState('');
   const [linkPhoneBusy, setLinkPhoneBusy] = useState(false);
   const [linkPhoneMsg, setLinkPhoneMsg] = useState('');
@@ -1556,6 +1568,7 @@ export function BookingControlPanel({
     setSelected(d);
     setAdoptServiceId('');
     setLinkPhone(d.guestPhone ?? '');
+    setPtPhone(d.clientPhone ?? '');
     setLinkGuestName(d.clientName?.trim() && d.clientName !== '—' ? d.clientName : '');
     setComment(d.groupApproval?.trainerComment ?? '');
     setRemarkAssigneeId(d.remark?.assigneeId ?? '');
@@ -1579,6 +1592,7 @@ export function BookingControlPanel({
     setDetailError('');
     setSeenSaveError('');
     setLinkPhone('');
+    setPtPhone('');
     setLinkPhoneMsg('');
     closePhotos();
     const listItem = items.find((i) => i.sessionKey === sessionKey);
@@ -1749,6 +1763,44 @@ export function BookingControlPanel({
       setMessage(e instanceof Error ? e.message : 'Не удалось привязать');
     } finally {
       setLinkDocBusy(false);
+    }
+  };
+
+  const savePtPhone = async () => {
+    if (!selected?.fitgoBookingId || !api.setPtClientPhone) return;
+    const phone = ptPhone.trim();
+    if (!phone) return;
+    setPtPhoneBusy(true);
+    setMessage('');
+    try {
+      const d = await api.setPtClientPhone(selected.fitgoBookingId, phone);
+      applyDetail(d);
+      load();
+      setMessage(
+        d.ptExternalIdConflict
+          ? 'Телефон сохранён. Выберите карточку — код 1С уже занят.'
+          : 'Телефон сохранён',
+      );
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : 'Не удалось сохранить телефон');
+    } finally {
+      setPtPhoneBusy(false);
+    }
+  };
+
+  const choosePtCard = async (clientId: string) => {
+    if (!selected?.fitgoBookingId || !api.choosePtClientCard) return;
+    setPtPhoneBusy(true);
+    setMessage('');
+    try {
+      const d = await api.choosePtClientCard(selected.fitgoBookingId, clientId);
+      applyDetail(d);
+      load();
+      setMessage('Запись перенесена. Вторая карточка не склеена.');
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : 'Не удалось перенести запись');
+    } finally {
+      setPtPhoneBusy(false);
     }
   };
 
@@ -1941,6 +1993,7 @@ export function BookingControlPanel({
     setDetailError('');
     setSeenSaveError('');
     setLinkPhone('');
+    setPtPhone('');
     setLinkPhoneMsg('');
     setLinkCascadeCandidates([]);
     setAdoptCandidates(null);
@@ -4404,6 +4457,67 @@ export function BookingControlPanel({
                       : ''}
                   </p>
                 ) : null}
+                {selected.kind === 'PT' &&
+                selected.source === 'FITGO' &&
+                !selected.trainerClubPersonal &&
+                api.setPtClientPhone ? (
+                  <div className="space-y-2 rounded-xl border border-slate-700 bg-slate-900/60 p-3 text-sm">
+                    <p className="text-slate-200">Телефон клиента</p>
+                    {selected.clientIssue === 'NO_PHONE' ? (
+                      <p className="text-xs text-amber-200">
+                        Добавить телефон. Пока номера нет, запись не идёт в
+                        зарплату.
+                      </p>
+                    ) : null}
+                    <div className="flex flex-wrap items-end gap-2">
+                      <input
+                        className="input min-w-0 flex-1"
+                        value={ptPhone}
+                        onChange={(e) => setPtPhone(e.target.value)}
+                        placeholder="+375 / 375 / 80…"
+                      />
+                      <button
+                        type="button"
+                        className="btn-primary text-sm"
+                        disabled={ptPhoneBusy || !ptPhone.trim()}
+                        onClick={() => void savePtPhone()}
+                      >
+                        {ptPhoneBusy ? '…' : 'Сохранить телефон'}
+                      </button>
+                    </div>
+                    {selected.ptExternalIdConflict ? (
+                      <div className="space-y-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2">
+                        <p className="text-xs text-amber-100">
+                          {selected.ptExternalIdConflict.message}
+                        </p>
+                        <ul className="space-y-1.5">
+                          {selected.ptExternalIdConflict.cards.map((c) => (
+                            <li
+                              key={c.userId}
+                              className="flex flex-wrap items-center gap-2 text-xs text-slate-300"
+                            >
+                              <span className="min-w-0 flex-1">
+                                {c.name}
+                                {c.phone ? ` · ${c.phone}` : ''}
+                                {c.current ? ' · эта запись' : ''}
+                              </span>
+                              {!c.current && api.choosePtClientCard ? (
+                                <button
+                                  type="button"
+                                  className="btn-secondary px-2 py-0.5 text-[11px]"
+                                  disabled={ptPhoneBusy}
+                                  onClick={() => void choosePtCard(c.userId)}
+                                >
+                                  Перенести запись сюда
+                                </button>
+                              ) : null}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
                 {(() => {
                   const ptHint = selected.ptLinkHint;
                   if (
@@ -4456,7 +4570,7 @@ export function BookingControlPanel({
                                 }
                               >
                                 {ptHint.kind === 'SUGGESTED'
-                                  ? 'Подтвердить'
+                                  ? 'Это она'
                                   : 'Выбрать'}
                               </button>
                             ) : null}

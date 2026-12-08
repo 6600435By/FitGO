@@ -29,7 +29,7 @@ import {
 } from '@fitgo/shared-types';
 import type { JwtPayload } from '../auth/jwt.strategy';
 import { requireClubId } from '../auth/require-club-id';
-import { ClientPhoneLookupService } from '../common/client-phone-lookup.service';
+import { PtClientCardService } from '../common/pt-client-card.service';
 import { normalizePhone } from '../common/phone.util';
 import { FitnessService } from '../fitness/fitness.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -72,7 +72,7 @@ export class PtTimesheetService {
     private readonly fitness: FitnessService,
     private readonly sessionApproval: SessionApprovalService,
     private readonly config: ConfigService,
-    private readonly phoneLookup: ClientPhoneLookupService,
+    private readonly cards: PtClientCardService,
   ) {}
 
   // ── Shifts ──────────────────────────────────────────────────────────
@@ -295,70 +295,20 @@ export class PtTimesheetService {
   ) {
     const booking = await this.prisma.personalTrainingBooking.findFirst({
       where: { id: bookingId, trainerId: actor.sub },
-      include: { client: true },
+      include: { client: true, trainer: true },
     });
     if (!booking) throw new NotFoundException('Запись не найдена');
-
-    const phoneNormalized = normalizePhone(phone);
-    if (phoneNormalized.length < 9) {
-      throw new BadRequestException('Некорректный номер телефона');
-    }
-
     const clubId = requireClubId(actor);
-    let target = await this.prisma.user.findFirst({
-      where: { phoneNormalized },
-      include: { clubMemberships: { where: { clubId }, take: 1 } },
+    await this.attachPhoneToBookingClient({
+      actor,
+      clubId,
+      bookingId,
+      trainerId: booking.trainerId,
+      shadowClientId: booking.clientId,
+      phone,
+      requireOneC: false,
+      isLateAdd: booking.isLateAdd,
     });
-
-    if (!target) {
-      await this.prisma.user.update({
-        where: { id: booking.clientId },
-        data: {
-          phone: phone.trim(),
-          phoneNormalized,
-        },
-      });
-      target = await this.prisma.user.findFirst({
-        where: { id: booking.clientId },
-        include: { clubMemberships: { where: { clubId }, take: 1 } },
-      });
-    } else if (target.id !== booking.clientId) {
-      await this.prisma.personalTrainingBooking.update({
-        where: { id: bookingId },
-        data: { clientId: target.id },
-      });
-      await this.roster.ensureConfirmedLink(actor.sub, target.id).catch(async () => {
-        await this.prisma.trainerClientLink.upsert({
-          where: {
-            trainerId_clientId: {
-              trainerId: actor.sub,
-              clientId: target!.id,
-            },
-          },
-          create: {
-            trainerId: actor.sub,
-            clientId: target!.id,
-            status: TrainerClientLinkStatus.CONFIRMED,
-            source: TrainerClientSource.MANUAL,
-            confirmedAt: new Date(),
-          },
-          update: { status: TrainerClientLinkStatus.CONFIRMED },
-        });
-      });
-    }
-
-    const issue = this.detectClientIssue(target!);
-    await this.prisma.personalTrainingBooking.update({
-      where: { id: bookingId },
-      data: {
-        clientIssue: issue,
-        clientIssueEscalated: false,
-        ...(issue === PtClientIssue.NONE
-          ? { trustBand: TrustBand.GREEN }
-          : {}),
-      },
-    });
-
     const date = booking.startAt.toISOString().slice(0, 10);
     return this.buildOrRefreshSheet(clubId, actor.sub, date);
   }
@@ -407,6 +357,8 @@ export class PtTimesheetService {
     const rows = await this.prisma.personalTrainingBooking.findMany({
       where: {
         status: { not: PersonalBookingStatus.CANCELLED },
+        // PERSONAL («Тренер клуб») stays off admin phone queue.
+        NOT: { ptFlow: 'PERSONAL' },
         OR: [
           { clientIssue: { not: PtClientIssue.NONE } },
           { isLateAdd: true, trustResolution: 'NONE' },
@@ -447,113 +399,37 @@ export class PtTimesheetService {
       include: { trainer: true },
     });
     if (!booking) throw new NotFoundException('Запись не найдена');
-
-    const phoneNormalized = normalizePhone(phone);
-    if (phoneNormalized.length < 9) {
-      throw new BadRequestException('Некорректный номер телефона');
-    }
-
-    const found = await this.phoneLookup.lookupByPhone(actor, phone, {
-      allowUserExternalIdWrite: true,
-      allowUserFioWrite: true,
+    await this.attachPhoneToBookingClient({
+      actor,
+      clubId,
+      bookingId,
+      trainerId: booking.trainerId,
+      shadowClientId: booking.clientId,
+      phone,
+      requireOneC: false,
+      isLateAdd: booking.isLateAdd,
     });
-    if (!found.found && !found.externalId) {
-      throw new BadRequestException('В 1С такого номера нет');
-    }
-
-    const shadowId = booking.clientId;
-    let target = await this.prisma.user.findFirst({
-      where: { phoneNormalized },
-      include: { clubMemberships: { where: { clubId }, take: 1 } },
-    });
-
-    if (!target) {
-      await this.prisma.user.update({
-        where: { id: shadowId },
-        data: {
-          phone: phone.trim(),
-          phoneNormalized,
-          ...(found.externalId ? { externalId: found.externalId } : {}),
-          ...(found.firstName ? { firstName: found.firstName } : {}),
-          ...(found.lastName ? { lastName: found.lastName } : {}),
-        },
-      });
-      target = await this.prisma.user.findFirst({
-        where: { id: shadowId },
-        include: { clubMemberships: { where: { clubId }, take: 1 } },
-      });
-    } else if (target.id !== shadowId) {
-      const oldLink = await this.prisma.trainerClientLink.findUnique({
-        where: {
-          trainerId_clientId: {
-            trainerId: booking.trainerId,
-            clientId: shadowId,
-          },
-        },
-      });
-      await this.prisma.trainerClientLink.upsert({
-        where: {
-          trainerId_clientId: {
-            trainerId: booking.trainerId,
-            clientId: target.id,
-          },
-        },
-        create: {
-          trainerId: booking.trainerId,
-          clientId: target.id,
-          status: TrainerClientLinkStatus.CONFIRMED,
-          source: TrainerClientSource.MANUAL,
-          notes: oldLink?.notes,
-          confirmedAt: new Date(),
-          clientAcceptedAt: new Date(),
-        },
-        update: {
-          status: TrainerClientLinkStatus.CONFIRMED,
-          notes: oldLink?.notes ?? undefined,
-        },
-      });
-      await this.prisma.personalTrainingBooking.updateMany({
-        where: { trainerId: booking.trainerId, clientId: shadowId },
-        data: { clientId: target.id },
-      });
-      await this.prisma.personalBookingSeries.updateMany({
-        where: { trainerId: booking.trainerId, clientId: shadowId },
-        data: { clientId: target.id },
-      });
-      if (found.externalId && !target.externalId) {
-        await this.prisma.user.update({
-          where: { id: target.id },
-          data: { externalId: found.externalId },
-        });
-      }
-    }
-
-    const fresh = await this.prisma.user.findFirst({
-      where: { id: target!.id },
-      include: { clubMemberships: { where: { clubId }, take: 1 } },
-    });
-    const issue = this.detectClientIssue(fresh!);
-    await this.prisma.personalTrainingBooking.updateMany({
-      where: {
-        trainerId: booking.trainerId,
-        clientId: fresh!.id,
-        clientIssue: { not: PtClientIssue.NONE },
-      },
-      data: {
-        clientIssue: issue,
-        clientIssueEscalated: false,
-        ...(issue === PtClientIssue.NONE
-          ? {
-              trustBand: TrustBand.GREEN,
-              reviewFlag: booking.isLateAdd,
-            }
-          : {}),
-      },
-    });
-
     const date = booking.startAt.toISOString().slice(0, 10);
     return this.buildOrRefreshSheet(clubId, booking.trainerId, date);
   }
+
+  /**
+   * Attach phone to booking client: merge into existing User by phone,
+   * write externalId from 1C only when no other FitGO card already has it.
+   */
+  private async attachPhoneToBookingClient(input: {
+    actor: JwtPayload;
+    clubId: string;
+    bookingId: string;
+    trainerId: string;
+    shadowClientId: string;
+    phone: string;
+    requireOneC: boolean;
+    isLateAdd: boolean;
+  }) {
+    await this.cards.attachPhone(input);
+  }
+
 
   async adminResolveClientIssue(actor: JwtPayload, bookingId: string) {
     const clubId = requireClubId(actor);
@@ -626,6 +502,11 @@ export class PtTimesheetService {
     if (!booking) throw new NotFoundException('Запись не найдена');
     if (booking.isComplimentary) {
       throw new BadRequestException('Подарочная тренировка не требует оплаты');
+    }
+    if (booking.clientIssue === PtClientIssue.NO_PHONE) {
+      throw new BadRequestException(
+        'Сначала укажите телефон клиента — без телефона в зарплату не входит',
+      );
     }
     if (booking.manualPaymentConfirmedAt) {
       const date = booking.startAt.toISOString().slice(0, 10);
@@ -901,7 +782,7 @@ export class PtTimesheetService {
       externalId?: string | null;
     }>;
   }): PtClientIssue {
-    if (!client.phoneNormalized) return PtClientIssue.WRONG_PHONE;
+    if (!client.phoneNormalized) return PtClientIssue.NO_PHONE;
     const m = client.clubMemberships?.[0];
     const ext = client.externalId ?? m?.externalId;
     if (!ext) return PtClientIssue.CRM_UNMATCHED;
@@ -1197,16 +1078,19 @@ export class PtTimesheetService {
             : 0;
 
       const manualPaid = Boolean(b.manualPaymentConfirmedAt);
+      const missingPhone = issue === PtClientIssue.NO_PHONE;
       const verified1c =
         b.paymentStatus === ServicePaymentStatus.PAID &&
         issue === PtClientIssue.NONE &&
         !manualPaid;
       const excludedFromLadder = isExcludedFromLadder(b.crmDocRef);
       // Payable when linked + paid, OR admin confirmed payment without 1C.
+      // NO_PHONE never payable — needs phone + 1C path first.
       // Reformer personal / ALL SPORTS are paid in payroll motivation, not sheet %.
       const payable =
         !b.isComplimentary &&
         !excludedFromLadder &&
+        !missingPhone &&
         (b.forceIncludeInPayroll ||
           manualPaid ||
           (issue === PtClientIssue.NONE &&

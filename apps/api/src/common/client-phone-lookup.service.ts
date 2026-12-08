@@ -3,7 +3,7 @@ import type { JwtPayload } from '../auth/jwt.strategy';
 import { requireClubId } from '../auth/require-club-id';
 import { FitnessService } from '../fitness/fitness.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { normalizePhone } from './phone.util';
+import { isCompleteBelarusMobile, normalizePhone, phonesMatch } from './phone.util';
 
 export type PhoneLookupSource = 'local' | '1c' | 'none';
 
@@ -74,6 +74,9 @@ export class ClientPhoneLookupService {
     rawPhone: string,
     options?: PhoneLookupOptions,
   ): Promise<PhoneLookupResult> {
+    if (!isCompleteBelarusMobile(rawPhone)) {
+      throw new BadRequestException('Введите номер полностью');
+    }
     const phone = normalizePhone(rawPhone);
     if (phone.length < 9) {
       throw new BadRequestException('Введите номер полностью');
@@ -83,15 +86,57 @@ export class ClientPhoneLookupService {
     const allowExtWrite = Boolean(options?.allowUserExternalIdWrite);
     const allowFioWrite = Boolean(options?.allowUserFioWrite);
 
-    const local = await this.prisma.user.findFirst({
+    let local = await this.prisma.user.findFirst({
       where: { phoneNormalized: phone },
       select: {
         id: true,
         firstName: true,
         lastName: true,
         externalId: true,
+        phoneNormalized: true,
       },
     });
+    // Legacy 80… / unnormalized rows: match last 9 digits, then canonicalize.
+    if (!local) {
+      const tail = phone.slice(-9);
+      const candidates = await this.prisma.user.findMany({
+        where: {
+          phoneNormalized: { not: null, endsWith: tail },
+        },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          externalId: true,
+          phoneNormalized: true,
+          phone: true,
+        },
+        take: 20,
+      });
+      const hit = candidates.find(
+        (u) =>
+          u.phoneNormalized &&
+          phonesMatch(u.phoneNormalized, phone),
+      );
+      if (hit) {
+        await this.prisma.user
+          .update({
+            where: { id: hit.id },
+            data: {
+              phoneNormalized: phone,
+              phone: hit.phone?.startsWith('+') ? `+${phone}` : phone,
+            },
+          })
+          .catch(() => undefined);
+        local = {
+          id: hit.id,
+          firstName: hit.firstName,
+          lastName: hit.lastName,
+          externalId: hit.externalId,
+          phoneNormalized: phone,
+        };
+      }
+    }
 
     const now = new Date();
     const cached = await this.prisma.spaPhoneLookupCache.findUnique({
@@ -186,12 +231,23 @@ export class ClientPhoneLookupService {
         firstName?: string;
         lastName?: string;
       } = {};
-      if (allowExtWrite && !local.externalId?.trim()) {
-        patch.externalId = hit.externalId;
+      if (allowExtWrite && !local.externalId?.trim() && hit.externalId) {
+        const taken = await this.prisma.user.findFirst({
+          where: { externalId: hit.externalId, id: { not: local.id } },
+          select: { id: true },
+        });
+        if (!taken) patch.externalId = hit.externalId;
       }
       if (allowFioWrite) {
-        if (hit.firstName?.trim()) patch.firstName = hit.firstName.trim();
-        if (hit.lastName?.trim()) patch.lastName = hit.lastName.trim();
+        const sameLast =
+          !hit.lastName?.trim() ||
+          !local.lastName?.trim() ||
+          local.lastName.trim().toLowerCase().replace(/ё/g, 'е') ===
+            hit.lastName.trim().toLowerCase().replace(/ё/g, 'е');
+        if (sameLast) {
+          if (hit.firstName?.trim()) patch.firstName = hit.firstName.trim();
+          if (hit.lastName?.trim()) patch.lastName = hit.lastName.trim();
+        }
       }
       if (Object.keys(patch).length) {
         await this.prisma.user
@@ -264,6 +320,16 @@ export class ClientPhoneLookupService {
     const firstName = fio.firstName?.trim();
     const lastName = fio.lastName?.trim();
     if (!firstName && !lastName) return;
+    const current = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { lastName: true },
+    });
+    const sameLast =
+      !lastName ||
+      !current?.lastName?.trim() ||
+      current.lastName.trim().toLowerCase().replace(/ё/g, 'е') ===
+        lastName.toLowerCase().replace(/ё/g, 'е');
+    if (!sameLast) return;
     await this.prisma.user
       .update({
         where: { id: userId },

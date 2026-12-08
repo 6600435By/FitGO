@@ -339,6 +339,13 @@ export class PersonalTrainingService {
     });
     if (!booking) return null;
     if (booking.docAutoLinkBlocked) return null;
+    // No phone: never auto-match 1C by FIO alone (wrong sale risk).
+    if (
+      booking.clientIssue === 'NO_PHONE' ||
+      (!booking.client.phoneNormalized && !booking.client.phone)
+    ) {
+      return null;
+    }
     if (!(await this.shouldApplyPtControl(booking.trainerId, booking.ptFlow))) {
       return null;
     }
@@ -1510,12 +1517,13 @@ export class PersonalTrainingService {
       ? client.clubMemberships[0]
       : undefined;
     const ext = client.externalId ?? membership?.externalId;
-    // PERSONAL (trainer club): keep off admin phone queue — quiet UI hint only.
-    // CLUB: WRONG_PHONE / CRM_UNMATCHED → admin control.
-    const clientIssue = personal
-      ? 'NONE'
-      : !client.phoneNormalized && !client.phone
-        ? 'WRONG_PHONE'
+    const missingPhone = !client.phoneNormalized && !client.phone;
+    // PERSONAL: NO_PHONE is a trainer-only hint (admin queue filters PERSONAL).
+    // CLUB: NO_PHONE / CRM_UNMATCHED → admin control.
+    const clientIssue = missingPhone
+      ? 'NO_PHONE'
+      : personal
+        ? 'NONE'
         : !ext || membership?.crmStatus === 'PENDING_CRM'
           ? 'CRM_UNMATCHED'
           : 'NONE';

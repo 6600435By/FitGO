@@ -241,6 +241,11 @@ export default function AdminPtTimesheetPage() {
                   Нет в 1С — ждёт привязки
                 </p>
               ) : null}
+              {l.clientIssue === 'NO_PHONE' ? (
+                <p className="mt-1 text-xs text-amber-300">
+                  Добавить телефон — без него не в зарплату
+                </p>
+              ) : null}
               <div className="mt-2 flex flex-wrap gap-2">
                 <button
                   type="button"

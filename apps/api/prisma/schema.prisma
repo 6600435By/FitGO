@@ -466,6 +466,7 @@ enum MotivationRateType {
 
 enum PtClientIssue {
   NONE
+  NO_PHONE
   WRONG_PHONE
   CRM_UNMATCHED
   IDENTITY_MISMATCH

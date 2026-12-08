@@ -18,6 +18,7 @@ import { randomBytes } from 'crypto';
 import { ClientPhoneLookupService } from '../common/client-phone-lookup.service';
 import {
   normalizePhone,
+  phonesMatch,
   shadowEmailForLocalId,
   shadowEmailForPhone,
 } from '../common/phone.util';
@@ -435,7 +436,10 @@ export class TrainerRosterService {
   ) {
     const phoneRaw = dto.phone?.trim() ?? '';
     const phoneNormalized = phoneRaw ? normalizePhone(phoneRaw) : '';
-    const hasPhone = phoneNormalized.length >= 9;
+    const hasPhone =
+      Boolean(phoneRaw) &&
+      phoneNormalized.length === 12 &&
+      phoneNormalized.startsWith('375');
     if (phoneRaw && !hasPhone) {
       throw new BadRequestException('Некорректный номер телефона');
     }
@@ -446,9 +450,32 @@ export class TrainerRosterService {
     const now = new Date();
 
     if (hasPhone) {
-      const existing = await this.prisma.user.findFirst({
+      let existing = await this.prisma.user.findFirst({
         where: { phoneNormalized },
       });
+      if (!existing) {
+        const tail = phoneNormalized.slice(-9);
+        const candidates = await this.prisma.user.findMany({
+          where: { phoneNormalized: { not: null, endsWith: tail } },
+          take: 20,
+        });
+        const hit = candidates.find(
+          (u) =>
+            u.phoneNormalized &&
+            phonesMatch(u.phoneNormalized, phoneNormalized),
+        );
+        if (hit) {
+          existing = await this.prisma.user.update({
+            where: { id: hit.id },
+            data: {
+              phoneNormalized,
+              phone: phoneRaw.startsWith('+')
+                ? `+${phoneNormalized}`
+                : phoneNormalized,
+            },
+          });
+        }
+      }
 
       if (existing) {
         const userPatch: {

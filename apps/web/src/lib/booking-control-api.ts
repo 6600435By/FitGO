@@ -188,6 +188,19 @@ export function createBookingControlApi(
       if (!token) throw new Error('Нет сессии');
       return api.bookingControlPtNoBasis(token, base, bookingId);
     },
+    setPtClientPhone: async (bookingId, phone) => {
+      const token = getToken();
+      if (!token) throw new Error('Нет сессии');
+      return api.bookingControlPtPhone(token, base, { bookingId, phone });
+    },
+    choosePtClientCard: async (bookingId, clientId) => {
+      const token = getToken();
+      if (!token) throw new Error('Нет сессии');
+      return api.bookingControlPtChooseClient(token, base, {
+        bookingId,
+        clientId,
+      });
+    },
     payrollHoldPreview: async (sessionKey) => {
       const token = getToken();
       if (!token) throw new Error('Нет сессии');

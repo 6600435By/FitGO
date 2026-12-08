@@ -4327,6 +4327,28 @@ export const api = {
       token,
     ),
 
+  bookingControlPtPhone: (
+    token: string,
+    base: 'super-admin' | 'admin',
+    body: { bookingId: string; phone: string },
+  ) =>
+    request<import('@fitgo/shared-types').BookingControlDetail>(
+      `/${base}/booking-control/pt-phone`,
+      { method: 'POST', body: JSON.stringify(body) },
+      token,
+    ),
+
+  bookingControlPtChooseClient: (
+    token: string,
+    base: 'super-admin' | 'admin',
+    body: { bookingId: string; clientId: string },
+  ) =>
+    request<import('@fitgo/shared-types').BookingControlDetail>(
+      `/${base}/booking-control/pt-choose-client`,
+      { method: 'POST', body: JSON.stringify(body) },
+      token,
+    ),
+
   bookingControlSpaAdoptJournal: (
     token: string,
     base: 'super-admin' | 'admin' | 'specialist',

@@ -7,6 +7,7 @@ import { useTrainerUiV2 } from '@/components/trainer-shell/trainer-ui-v2';
 import { DateField, TimeField } from '@/components/ui/date-field';
 import { api } from '@/lib/api';
 import { getToken, getUser } from '@/lib/auth';
+import { isCompleteBelarusMobile, normalizePhone } from '@/lib/phone';
 
 type BasisOpt = {
   payKind: 'BLOCK' | 'PAID' | 'GIFT';
@@ -95,10 +96,14 @@ export function AddTrainingDialog({
     });
   }, [clients, nameQuery]);
 
-  const phoneDigits = phone.replace(/\D/g, '');
-  const phoneReady = phoneDigits.length >= 12;
-  const guestReady =
-    phoneReady && firstName.trim().length > 0 && lastName.trim().length > 0;
+  const phoneReady = isCompleteBelarusMobile(phone);
+  const phoneDigitsOnly = phone.replace(/\D/g, '');
+  const phoneEmpty =
+    phoneDigitsOnly.length === 0 || phoneDigitsOnly === '375';
+  const nameReady =
+    firstName.trim().length > 0 && lastName.trim().length > 0;
+  const guestReady = nameReady && (phoneReady || phoneEmpty);
+  const noPhoneGuest = nameReady && phoneEmpty;
   const canSubmit = Boolean(clientId) || guestReady;
 
   useEffect(() => {
@@ -171,11 +176,11 @@ export function AddTrainingDialog({
         });
       } else {
         await api.trainerAssignPersonalBooking(token, {
-          phone,
+          phone: phoneReady ? normalizePhone(phone) : '',
           firstName: firstName.trim(),
           lastName: lastName.trim(),
           startAt: startAt.toISOString(),
-          clientExternalId: lookup?.externalId,
+          clientExternalId: phoneReady ? lookup?.externalId : undefined,
           ptFlow: canChooseFlow ? ptFlow : undefined,
           payKind: selected?.payKind,
           basisServiceName: selected?.basisServiceName,
@@ -200,7 +205,7 @@ export function AddTrainingDialog({
       <input
         className="input w-full"
         inputMode="tel"
-        placeholder="Телефон +375…"
+        placeholder="Телефон +375 / 80… (можно позже)"
         value={phone}
         onChange={(e) => setPhone(e.target.value)}
       />
@@ -212,6 +217,11 @@ export function AddTrainingDialog({
       />
       {looking ? <p className="text-xs text-slate-400">Ищем…</p> : null}
       {hint ? <p className="text-sm text-slate-300">{hint}</p> : null}
+      {noPhoneGuest && !clientId ? (
+        <p className="text-xs text-amber-300">
+          Без телефона запись попадёт в журнал с пометкой «Добавить телефон».
+        </p>
+      ) : null}
 
       {showGuestFields ? (
         <div className="grid gap-3 sm:grid-cols-2">
@@ -232,8 +242,7 @@ export function AddTrainingDialog({
 
       {filtered.length === 0 ? (
         <p className="text-sm text-amber-400">
-          Нет клиентов в базе — можно создать тренировку для нового по телефону и
-          ФИО.
+          Нет клиентов в базе — можно создать тренировку по ФИО (телефон позже).
         </p>
       ) : (
         <select

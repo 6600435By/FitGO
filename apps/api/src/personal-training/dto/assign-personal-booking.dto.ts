@@ -14,7 +14,11 @@ export class AssignPersonalBookingDto {
   @IsString()
   clientId?: string;
 
-  @ValidateIf((o: AssignPersonalBookingDto) => !o.clientId?.trim())
+  /** Optional when guest is booked by FIO only (NO_PHONE journal mark). */
+  @ValidateIf(
+    (o: AssignPersonalBookingDto) =>
+      !o.clientId?.trim() && Boolean(o.phone?.trim()),
+  )
   @IsString()
   @MinLength(5)
   phone?: string;

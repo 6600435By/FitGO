@@ -2,6 +2,7 @@
 
 export type PtClientIssue =
   | 'NONE'
+  | 'NO_PHONE'
   | 'WRONG_PHONE'
   | 'CRM_UNMATCHED'
   | 'IDENTITY_MISMATCH';
@@ -94,6 +95,8 @@ export interface PtClientIssueQueueItem {
 
 export function clientIssueLabel(issue: PtClientIssue): string {
   switch (issue) {
+    case 'NO_PHONE':
+      return 'Добавить телефон';
     case 'WRONG_PHONE':
       return 'Ошибочный телефон';
     case 'CRM_UNMATCHED':
