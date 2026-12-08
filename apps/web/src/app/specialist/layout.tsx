@@ -12,6 +12,7 @@ import { DataFreshness } from '@/components/data-freshness';
 import { useFeatures } from '@/components/features-provider';
 import { AppPresenceBridge } from '@/components/app-presence-bridge';
 import { PushBridge } from '@/components/push-bridge';
+import { StaffDeskSwitcher } from '@/components/staff/staff-desk-switcher';
 import { StaffMessagesBadge } from '@/components/staff/staff-messages-badge';
 import { StaffTopNavLinks } from '@/components/staff/staff-top-nav';
 
@@ -55,6 +56,7 @@ export default function SpecialistLayout({ children }: { children: ReactNode }) 
           desktopTopNav={<StaffTopNavLinks items={desktopNav} />}
           headerActions={
             <>
+              <StaffDeskSwitcher variant="admin" />
               {messaging ? (
                 <StaffMessagesBadge href="/specialist/messages" />
               ) : null}

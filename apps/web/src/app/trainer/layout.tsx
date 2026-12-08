@@ -14,6 +14,7 @@ import { DataFreshness } from '@/components/data-freshness';
 import { useFeatures } from '@/components/features-provider';
 import { AppPresenceBridge } from '@/components/app-presence-bridge';
 import { PushBridge } from '@/components/push-bridge';
+import { StaffDeskSwitcher } from '@/components/staff/staff-desk-switcher';
 import { StaffMessagesBadge } from '@/components/staff/staff-messages-badge';
 import { StaffTopNavLinks } from '@/components/staff/staff-top-nav';
 import { StaffTasksInbox } from '@/components/staff-tasks-inbox';
@@ -317,6 +318,7 @@ export default function TrainerLayout({ children }: { children: ReactNode }) {
             desktopTopNav={<StaffTopNavLinks items={allNavItems} />}
             headerActions={
               <>
+                <StaffDeskSwitcher variant="admin" />
                 {isEnabled('messaging') ? (
                   <StaffMessagesBadge href="/trainer/messages" />
                 ) : null}
@@ -342,6 +344,7 @@ export default function TrainerLayout({ children }: { children: ReactNode }) {
         title="Кабинет тренера"
         navItems={primary}
         moreItems={more.length > 0 ? more : undefined}
+        headerActions={<StaffDeskSwitcher variant="admin" />}
       >
         <div className="mb-4 space-y-3">
           <DataFreshness canRefresh={false} />

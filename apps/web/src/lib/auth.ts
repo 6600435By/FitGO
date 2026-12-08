@@ -1,5 +1,6 @@
 import { UserRole } from '@fitgo/shared-types';
 import type { AuthUser } from './api';
+import { dualRoleStaffHomePath } from './staff-desk';
 import { clearViewMemory } from './view-memory';
 
 const TOKEN_KEY = 'fitgo_token';
@@ -88,6 +89,8 @@ export function getHomePath(
   if (roles.includes(UserRole.SUPER_ADMIN)) return '/super-admin';
   if (roles.includes(UserRole.MANAGER)) return '/super-admin';
   if (roles.includes(UserRole.ADMIN)) return '/admin';
+  const dualHome = dualRoleStaffHomePath(roles);
+  if (dualHome) return dualHome;
   if (roles.includes(UserRole.TRAINER)) {
     return '/trainer';
   }

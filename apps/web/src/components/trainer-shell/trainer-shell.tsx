@@ -24,6 +24,7 @@ import { AppPresenceBridge } from '@/components/app-presence-bridge';
 import { DataFreshness } from '@/components/data-freshness';
 import { useFeatures } from '@/components/features-provider';
 import { PushBridge } from '@/components/push-bridge';
+import { StaffDeskSwitcher } from '@/components/staff/staff-desk-switcher';
 import {
   ChatUnreadProvider,
   useChatUnread,
@@ -361,6 +362,7 @@ function TrainerShellInner({ children }: { children: ReactNode }) {
               )}
 
               <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                <StaffDeskSwitcher variant="forma" />
                 {bp !== 'phone' ? (
                   <button
                     type="button"
