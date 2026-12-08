@@ -850,8 +850,8 @@ export function TrainerTodayHome({
       </div>
 
       {/* Mobile: stacked. Desktop: bento 12-col — hero+timeline left, assistant right */}
-      <div className="grid gap-4 desktop:grid-cols-12">
-        <div className="space-y-4 desktop:col-span-7">
+      <div className="grid grid-cols-1 gap-4 desktop:grid-cols-12">
+        <div className="min-w-0 space-y-4 desktop:col-span-7">
           <HeroNext
             next={home.today.next}
             scheduleHref={scheduleBase}
@@ -863,7 +863,7 @@ export function TrainerTodayHome({
             controlHref={controlSessionHref}
           />
         </div>
-        <div className="space-y-4 desktop:col-span-5">
+        <div className="min-w-0 space-y-4 desktop:col-span-5">
           <AssistantBlock
             insights={insights?.insights ?? []}
             loading={insightsLoading}
@@ -878,8 +878,8 @@ export function TrainerTodayHome({
       {(showPtKpi || showGpKpi) && a ? (
         <div
           className={cn(
-            'grid gap-4',
-            showPtKpi && showGpKpi ? 'desktop:grid-cols-2' : 'grid-cols-1',
+            'grid grid-cols-1 gap-4',
+            showPtKpi && showGpKpi && 'desktop:grid-cols-2',
           )}
         >
           {showPtKpi ? <PtKpi a={a} hideLadder={isPureClub} /> : null}
