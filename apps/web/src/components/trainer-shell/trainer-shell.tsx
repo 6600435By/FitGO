@@ -172,13 +172,21 @@ function TrainerShellInner({ children }: { children: ReactNode }) {
     link.rel = 'manifest';
     link.href = '/trainer-manifest.json';
     document.head.appendChild(link);
-    const meta = document.createElement('meta');
-    meta.name = 'theme-color';
+    // Overwrite root viewport theme-color (#14b88a) so iOS PWA status bar
+    // matches the solid Forma ink header (no second meta tag).
+    const meta =
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]') ??
+      (() => {
+        const el = document.createElement('meta');
+        el.name = 'theme-color';
+        document.head.appendChild(el);
+        return el;
+      })();
+    const prevTheme = meta.content;
     meta.content = '#0B0B0C';
-    document.head.appendChild(meta);
     return () => {
       link.remove();
-      meta.remove();
+      meta.content = prevTheme || '#14b88a';
     };
   }, []);
 
@@ -335,7 +343,9 @@ function TrainerShellInner({ children }: { children: ReactNode }) {
         <div className="flex min-w-0 flex-1 flex-col">
           <header
             className={cn(
-              'sticky top-0 z-30 border-b border-white/[0.06] bg-ink/90 backdrop-blur-xl',
+              // Solid bg (no backdrop-blur): iOS PWA + black-translucent
+              // status bar otherwise smears the top (esp. iPhone 12+ notch).
+              'sticky top-0 z-30 border-b border-white/[0.06] bg-ink',
               'pt-[env(safe-area-inset-top,0px)]',
               'pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))]',
             )}

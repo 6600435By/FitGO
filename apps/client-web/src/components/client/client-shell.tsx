@@ -213,7 +213,9 @@ export function ClientShell({ children }: { children: ReactNode }) {
         {!immersiveCard ? (
           <header
             className={cn(
-              'sticky top-0 z-30 border-b border-white/[0.06] bg-ink/90 backdrop-blur-xl',
+              // Solid bg (no backdrop-blur): iOS PWA + black-translucent
+              // status bar otherwise smears the top (esp. iPhone 12+ notch).
+              'sticky top-0 z-30 border-b border-white/[0.06] bg-ink',
               'pt-[env(safe-area-inset-top,0px)]',
               'pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))]',
             )}
