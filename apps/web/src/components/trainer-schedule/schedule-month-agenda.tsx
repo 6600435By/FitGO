@@ -138,7 +138,9 @@ export function ScheduleMonthAgenda({
               const dayEvents = eventsByDay.get(key) ?? [];
               const busyCount = dayEvents.filter(
                 (e) =>
-                  (e.kind === 'PERSONAL' || e.kind === 'GROUP') &&
+                  (e.kind === 'PERSONAL' ||
+                    e.kind === 'SPLIT' ||
+                    e.kind === 'GROUP') &&
                   !isCancelledCalendarEvent(e),
               ).length;
               const inMonth = isSameMonth(day, date);
@@ -257,8 +259,8 @@ export function ScheduleMonthAgenda({
                       ) : null}
                     </button>
                     {onManageEvent &&
-                    event.kind === 'PERSONAL' &&
-                    event.bookingId ? (
+                    ((event.kind === 'PERSONAL' && event.bookingId) ||
+                      (event.kind === 'SPLIT' && event.splitSessionId)) ? (
                       <button
                         type="button"
                         className="shrink-0 px-2 text-xs font-medium text-forma-400 underline-offset-2 hover:underline"

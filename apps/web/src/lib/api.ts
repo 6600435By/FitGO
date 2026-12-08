@@ -1023,6 +1023,74 @@ export const api = {
       token,
     ),
 
+  trainerCreateSplitSession: (
+    token: string,
+    data: {
+      startAt: string;
+      members: Array<
+        | { clientId: string }
+        | {
+            phone: string;
+            firstName: string;
+            lastName: string;
+            clientExternalId?: string;
+          }
+      >;
+    },
+  ) =>
+    request<{
+      id: string;
+      startAt: string;
+      endAt: string;
+      status: string;
+      members: Array<{ clientId: string; clientName: string }>;
+    }>(
+      '/trainer/split-sessions',
+      { method: 'POST', body: JSON.stringify(data) },
+      token,
+    ),
+
+  trainerUpdateSplitSession: (
+    token: string,
+    sessionId: string,
+    data: {
+      startAt?: string;
+      members?: Array<
+        | { clientId: string }
+        | {
+            phone: string;
+            firstName: string;
+            lastName: string;
+            clientExternalId?: string;
+          }
+      >;
+    },
+  ) =>
+    request<{
+      id: string;
+      startAt: string;
+      endAt: string;
+      status: string;
+      members: Array<{ clientId: string; clientName: string }>;
+    }>(
+      `/trainer/split-sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'PATCH', body: JSON.stringify(data) },
+      token,
+    ),
+
+  trainerCancelSplitSession: (token: string, sessionId: string) =>
+    request<{
+      id: string;
+      startAt: string;
+      endAt: string;
+      status: string;
+      members: Array<{ clientId: string; clientName: string }>;
+    }>(
+      `/trainer/split-sessions/${encodeURIComponent(sessionId)}/cancel`,
+      { method: 'POST', body: JSON.stringify({}) },
+      token,
+    ),
+
   trainerMotivationGoals: (token: string) =>
     request<import('@fitgo/shared-types').TrainerPersonalGoalsResponse>(
       '/trainer/motivation-goals',

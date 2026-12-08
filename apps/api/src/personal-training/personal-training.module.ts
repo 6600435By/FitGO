@@ -10,6 +10,7 @@ import { PersonalTrainingController } from './personal-training.controller';
 import { PersonalTrainingService } from './personal-training.service';
 import { PtReminderSchedulerService } from './pt-reminder.scheduler';
 import { ScheduleHoldSchedulerService } from './schedule-hold.scheduler';
+import { SplitSessionService } from './split-session.service';
 
 @Module({
   imports: [
@@ -24,9 +25,10 @@ import { ScheduleHoldSchedulerService } from './schedule-hold.scheduler';
   controllers: [PersonalTrainingController],
   providers: [
     PersonalTrainingService,
+    SplitSessionService,
     ScheduleHoldSchedulerService,
     PtReminderSchedulerService,
   ],
-  exports: [PersonalTrainingService],
+  exports: [PersonalTrainingService, SplitSessionService],
 })
 export class PersonalTrainingModule {}

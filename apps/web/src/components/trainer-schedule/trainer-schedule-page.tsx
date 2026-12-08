@@ -41,6 +41,7 @@ import type { ScheduleView } from './schedule-grid';
 import { ScheduleLegend } from './schedule-legend';
 import { ScheduleToolbar, shiftDateByView } from './schedule-toolbar';
 import { ScheduleTypeFilterBar } from './schedule-type-filter';
+import { SplitSessionSheet } from './split-session-sheet';
 import { TrainerCalendar } from './trainer-calendar';
 import { useTrainerCalendar } from './use-trainer-calendar';
 import { WorkScheduleSheet } from './work-schedule-sheet';
@@ -129,6 +130,7 @@ export function TrainerSchedulePage() {
   const [showCancelled, setShowCancelled] = useState(false);
   const [showWorkSchedule, setShowWorkSchedule] = useState(false);
   const [showAddTraining, setShowAddTraining] = useState(false);
+  const [showAddSplit, setShowAddSplit] = useState(false);
   const [assignAt, setAssignAt] = useState<string | null>(null);
   const [reserveAt, setReserveAt] = useState<string | null>(null);
   const [showSeries, setShowSeries] = useState(false);
@@ -327,6 +329,10 @@ export function TrainerSchedulePage() {
       });
       return;
     }
+    if (event.kind === 'SPLIT') {
+      setSelectedEvent(event);
+      return;
+    }
     setSelectedEvent(event);
   };
 
@@ -338,6 +344,14 @@ export function TrainerSchedulePage() {
           <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
             <Button size="sm" className="w-full sm:w-auto" onClick={() => setShowAddTraining(true)}>
               Записать
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="w-full sm:w-auto"
+              onClick={() => setShowAddSplit(true)}
+            >
+              Сплит
             </Button>
             <Button
               size="sm"
@@ -380,6 +394,13 @@ export function TrainerSchedulePage() {
               className="btn-primary shrink-0 text-sm"
             >
               + Добавить тренировку
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddSplit(true)}
+              className="btn-secondary shrink-0 text-sm"
+            >
+              Сплит
             </button>
             <button
               type="button"
@@ -573,7 +594,10 @@ export function TrainerSchedulePage() {
             onManageEvent={
               forma
                 ? (event) => {
-                    if (event.kind === 'PERSONAL' && event.bookingId) {
+                    if (
+                      (event.kind === 'PERSONAL' && event.bookingId) ||
+                      (event.kind === 'SPLIT' && event.splitSessionId)
+                    ) {
                       setSelectedEvent(event);
                     }
                   }
@@ -629,6 +653,15 @@ export function TrainerSchedulePage() {
         />
       ) : null}
 
+      {showAddSplit ? (
+        <SplitSessionSheet
+          clients={clients}
+          defaultDate={dateKey(date)}
+          onClose={() => setShowAddSplit(false)}
+          onSaved={reload}
+        />
+      ) : null}
+
       {assignAt ? (
         <AssignClientDialog
           startAt={assignAt}
@@ -656,6 +689,15 @@ export function TrainerSchedulePage() {
         />
       ) : null}
 
+      {selectedEvent && selectedEvent.kind === 'SPLIT' ? (
+        <SplitSessionSheet
+          clients={clients}
+          event={selectedEvent}
+          onClose={() => setSelectedEvent(null)}
+          onSaved={reload}
+        />
+      ) : null}
+
       {selectedEvent && forma && selectedEvent.kind === 'PERSONAL' ? (
         <BookingActionSheet
           event={selectedEvent}
@@ -665,7 +707,9 @@ export function TrainerSchedulePage() {
         />
       ) : null}
 
-      {selectedEvent && !(forma && selectedEvent.kind === 'PERSONAL') ? (
+      {selectedEvent &&
+      selectedEvent.kind !== 'SPLIT' &&
+      !(forma && selectedEvent.kind === 'PERSONAL') ? (
         <LegacyEventDialog
           event={selectedEvent}
           onClose={() => setSelectedEvent(null)}

@@ -104,6 +104,7 @@ export function computeDayFreeHint(
       if (e.bookingStatus === 'CANCELLED') return false;
       return (
         e.kind === 'PERSONAL' ||
+        e.kind === 'SPLIT' ||
         e.kind === 'GROUP' ||
         e.kind === 'HOLD_SLOT' ||
         e.kind === 'PERSONAL_BLOCK'

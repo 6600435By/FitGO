@@ -12,6 +12,7 @@ export function eventKindMatchesFilter(
   if (filter === 'group') return kind === 'GROUP';
   return (
     kind === 'PERSONAL' ||
+    kind === 'SPLIT' ||
     kind === 'DUTY' ||
     kind === 'OPEN_SLOT' ||
     kind === 'DRAFT_SLOT' ||

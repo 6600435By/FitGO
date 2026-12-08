@@ -67,7 +67,7 @@ export function ScheduleDayGrid({
     hasDuty || getDayWorkBounds(dateStr, availabilityBlocks) !== null;
   const hasLiveBooking = dayEvents.some(
     (e) =>
-      (e.kind === 'PERSONAL' || e.kind === 'GROUP') &&
+      (e.kind === 'PERSONAL' || e.kind === 'SPLIT' || e.kind === 'GROUP') &&
       !isCancelledCalendarEvent(e),
   );
   const dayOffWithBooking = !hasWorkSchedule && hasLiveBooking;
@@ -179,8 +179,8 @@ export function ScheduleDayGrid({
 
               const canManage =
                 Boolean(onManageEvent) &&
-                event.kind === 'PERSONAL' &&
-                Boolean(event.bookingId);
+                ((event.kind === 'PERSONAL' && Boolean(event.bookingId)) ||
+                  (event.kind === 'SPLIT' && Boolean(event.splitSessionId)));
 
               return (
                 <div

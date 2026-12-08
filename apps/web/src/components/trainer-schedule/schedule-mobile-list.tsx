@@ -47,8 +47,8 @@ export function ScheduleMobileList({
         const waitTone = eventSaleWaitTone(event);
         const canManage =
           Boolean(onManageEvent) &&
-          event.kind === 'PERSONAL' &&
-          Boolean(event.bookingId);
+          ((event.kind === 'PERSONAL' && Boolean(event.bookingId)) ||
+            (event.kind === 'SPLIT' && Boolean(event.splitSessionId)));
 
         return (
           <li key={event.id}>

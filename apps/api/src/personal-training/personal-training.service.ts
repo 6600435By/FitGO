@@ -18,6 +18,7 @@ import {
   ServiceUsageStatus,
   TrainerOwnPackageStatus,
   OnexClassKind,
+  SplitSessionStatus,
 } from '@prisma/client';
 import {
   PERSONAL_TRAINING_GOAL_TEMPLATES,
@@ -665,7 +666,8 @@ export class PersonalTrainingService {
 
     const ptControlOn = await this.shouldApplyPtControl(user.sub);
 
-    const [groupSlots, bookings, blocks, duties, lastPublication] = await Promise.all([
+    const [groupSlots, bookings, blocks, duties, lastPublication, splitSessions] =
+      await Promise.all([
       this.fetchTrainerGroupSchedule(user, rangeStart, rangeEnd),
       this.prisma.personalTrainingBooking.findMany({
         where: {
@@ -696,11 +698,25 @@ export class PersonalTrainingService {
         where: { trainerId: user.sub },
         orderBy: { publishedAt: 'desc' },
       }),
+      this.prisma.splitSession.findMany({
+        where: {
+          trainerId: user.sub,
+          startAt: { lt: rangeEnd },
+          endAt: { gt: rangeStart },
+        },
+        include: {
+          members: { include: { client: true } },
+        },
+        orderBy: { startAt: 'asc' },
+      }),
     ]);
 
     /** Live rows occupy windows; cancelled stay visible but free the slot. */
     const liveBookings = bookings.filter(
       (b) => b.status !== PersonalBookingStatus.CANCELLED,
+    );
+    const liveSplits = splitSessions.filter(
+      (s) => s.status === SplitSessionStatus.SCHEDULED,
     );
 
     const approvalByBooking = new Map<
@@ -903,6 +919,25 @@ export class PersonalTrainingService {
       });
     }
 
+    for (const split of splitSessions) {
+      const members = split.members.map((m) => ({
+        clientId: m.clientId,
+        clientName: `${m.client.firstName} ${m.client.lastName}`.trim(),
+      }));
+      const names = members.map((m) => m.clientName).join(', ');
+      const cancelled = split.status === SplitSessionStatus.CANCELLED;
+      events.push({
+        id: `split-${split.id}`,
+        kind: 'SPLIT',
+        title: cancelled ? `Отмена · Сплит · ${names}` : `Сплит · ${names}`,
+        startAt: split.startAt.toISOString(),
+        endAt: split.endAt.toISOString(),
+        splitSessionId: split.id,
+        splitMembers: members,
+        bookingStatus: cancelled ? 'CANCELLED' : 'CONFIRMED',
+      });
+    }
+
     const openBlocks = blocks.filter(
       (block) => block.kind === AvailabilityBlockKind.OPEN,
     );
@@ -913,6 +948,10 @@ export class PersonalTrainingService {
         return rangesOverlap(occ.start, occ.end, block.startAt, block.endAt);
       });
       if (overlapsBooking) continue;
+      const overlapsSplit = liveSplits.some((s) =>
+        rangesOverlap(s.startAt, s.endAt, block.startAt, block.endAt),
+      );
+      if (overlapsSplit) continue;
 
       events.push({
         id: `avail-${block.id}`,
@@ -1869,7 +1908,7 @@ export class PersonalTrainingService {
       return [];
     }
 
-    const [bookings, blockers] = await Promise.all([
+    const [bookings, blockers, splits] = await Promise.all([
       this.prisma.personalTrainingBooking.findMany({
         where: {
           trainerId,
@@ -1887,6 +1926,14 @@ export class PersonalTrainingService {
               AvailabilityBlockKind.PERSONAL_BLOCK,
             ],
           },
+          startAt: { lt: rangeEnd },
+          endAt: { gt: rangeStart },
+        },
+      }),
+      this.prisma.splitSession.findMany({
+        where: {
+          trainerId,
+          status: SplitSessionStatus.SCHEDULED,
           startAt: { lt: rangeEnd },
           endAt: { gt: rangeStart },
         },
@@ -1915,11 +1962,15 @@ export class PersonalTrainingService {
         const overlapsBlocker = blockers.some((b) =>
           rangesOverlap(b.startAt, b.endAt, slotStart, slotEnd),
         );
+        const overlapsSplit = splits.some((s) =>
+          rangesOverlap(s.startAt, s.endAt, slotStart, slotEnd),
+        );
 
         if (
           !isPast &&
           !overlapsBooking &&
           !overlapsBlocker &&
+          !overlapsSplit &&
           slotStart >= rangeStart &&
           slotStart < rangeEnd
         ) {
@@ -2939,6 +2990,18 @@ export class PersonalTrainingService {
       if (rangesOverlap(occ.start, occ.end, rangeStart, rangeEnd)) {
         throw new ConflictException('Время пересекается с другой записью');
       }
+    }
+
+    const splitHit = await this.prisma.splitSession.findFirst({
+      where: {
+        trainerId,
+        status: SplitSessionStatus.SCHEDULED,
+        startAt: { lt: rangeEnd },
+        endAt: { gt: rangeStart },
+      },
+    });
+    if (splitHit) {
+      throw new ConflictException('Время пересекается со сплитом');
     }
 
     const blocker = await this.prisma.trainerAvailabilityBlock.findFirst({

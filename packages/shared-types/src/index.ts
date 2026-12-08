@@ -852,11 +852,17 @@ export interface TrainerWorkSlotInput {
 export type TrainerCalendarEventKind =
   | 'GROUP'
   | 'PERSONAL'
+  | 'SPLIT'
   | 'DUTY'
   | 'OPEN_SLOT'
   | 'DRAFT_SLOT'
   | 'HOLD_SLOT'
   | 'PERSONAL_BLOCK';
+
+export interface TrainerSplitMember {
+  clientId: string;
+  clientName: string;
+}
 
 export type TrainerPtControlStatus =
   | 'PENDING_PERFORMER'
@@ -908,6 +914,10 @@ export interface TrainerCalendarEvent {
   booked?: number;
   /** GROUP: booking-control key (`1c:…`) when linked to Onex. */
   sessionKey?: string;
+  /** SPLIT: journal session id. */
+  splitSessionId?: string;
+  /** SPLIT: up to two clients on the slot. */
+  splitMembers?: TrainerSplitMember[];
 }
 
 export interface TrainerAvailabilityBlock {

@@ -18,6 +18,11 @@ const STYLES: Record<
     dot: 'bg-emerald-400',
     label: 'Запись',
   },
+  SPLIT: {
+    block: 'border-l-4 border-violet-500 bg-violet-500/20 text-violet-50',
+    dot: 'bg-violet-400',
+    label: 'Сплит',
+  },
   DUTY: {
     block: 'border-l-4 border-sky-400 bg-sky-500/20 text-sky-50',
     dot: 'bg-sky-300',
@@ -82,6 +87,7 @@ export const EVENT_KIND_LEGEND: Array<{
 }> = [
   { key: 'DUTY', label: 'Дежурство', dot: STYLES.DUTY.dot },
   { key: 'BOOKING', label: 'Запись', dot: STYLES.PERSONAL.dot },
+  { key: 'SPLIT', label: 'Сплит', dot: STYLES.SPLIT.dot },
   { key: 'OPEN_SLOT', label: 'Свободно', dot: STYLES.OPEN_SLOT.dot },
   { key: 'DRAFT_SLOT', label: 'Черновик', dot: STYLES.DRAFT_SLOT.dot },
   { key: 'OUTSIDE', label: 'Вне смены · разрешено', dot: 'bg-violet-400' },

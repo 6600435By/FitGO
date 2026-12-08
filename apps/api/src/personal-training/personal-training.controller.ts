@@ -26,13 +26,21 @@ import { PublishScheduleDto } from './dto/publish-schedule.dto';
 import { AssignPersonalBookingDto } from './dto/assign-personal-booking.dto';
 import { CreateAvailabilityHoldDto } from './dto/create-availability-hold.dto';
 import { CreateBookingSeriesDto } from './dto/create-booking-series.dto';
+import {
+  CreateSplitSessionDto,
+  UpdateSplitSessionDto,
+} from './dto/create-split-session.dto';
 import { UpdateTrainerBookingDto } from './dto/update-trainer-booking.dto';
 import { PersonalTrainingService } from './personal-training.service';
+import { SplitSessionService } from './split-session.service';
 
 @Controller()
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class PersonalTrainingController {
-  constructor(private readonly personalTraining: PersonalTrainingService) {}
+  constructor(
+    private readonly personalTraining: PersonalTrainingService,
+    private readonly splitSessions: SplitSessionService,
+  ) {}
 
   @Get('trainer/work-schedule')
   @Roles(UserRole.TRAINER)
@@ -212,6 +220,34 @@ export class PersonalTrainingController {
       payKind: dto.payKind,
       basisServiceName: dto.basisServiceName,
     });
+  }
+
+  @Post('trainer/split-sessions')
+  @Roles(UserRole.TRAINER)
+  createSplitSession(
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: CreateSplitSessionDto,
+  ) {
+    return this.splitSessions.create(user, dto);
+  }
+
+  @Patch('trainer/split-sessions/:sessionId')
+  @Roles(UserRole.TRAINER)
+  updateSplitSession(
+    @CurrentUser() user: JwtPayload,
+    @Param('sessionId') sessionId: string,
+    @Body() dto: UpdateSplitSessionDto,
+  ) {
+    return this.splitSessions.update(user, sessionId, dto);
+  }
+
+  @Post('trainer/split-sessions/:sessionId/cancel')
+  @Roles(UserRole.TRAINER)
+  cancelSplitSession(
+    @CurrentUser() user: JwtPayload,
+    @Param('sessionId') sessionId: string,
+  ) {
+    return this.splitSessions.cancel(user, sessionId);
   }
 
   @Patch('trainer/personal-bookings/:bookingId')

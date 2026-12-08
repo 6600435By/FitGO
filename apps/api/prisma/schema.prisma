@@ -216,6 +216,12 @@ enum PersonalBookingOrigin {
   TRAINER_ASSIGNED
 }
 
+/// Trainer journal: one hour, up to two clients (not a PersonalTrainingBooking).
+enum SplitSessionStatus {
+  SCHEDULED
+  CANCELLED
+}
+
 enum SpaServiceKind {
   MASSAGE
   BODY_COMPOSITION
@@ -585,6 +591,7 @@ model Club {
   providedDiscountMonths ProvidedDiscountMonth[]
   membershipEconomicsSettings MembershipEconomicsSettings?
   membershipProductProfiles MembershipProductProfile[]
+  splitSessions            SplitSession[]
 }
 
 model ClubTheme {
@@ -711,6 +718,8 @@ model User {
   clientPersonalBookingSeries  PersonalBookingSeries[] @relation("ClientBookingSeries")
   trainerPersonalBookings PersonalTrainingBooking[] @relation("TrainerPersonalBookings")
   clientPersonalBookings  PersonalTrainingBooking[] @relation("ClientPersonalBookings")
+  trainerSplitSessions    SplitSession[]            @relation("TrainerSplitSessions")
+  clientSplitMemberships  SplitSessionMember[]      @relation("ClientSplitSessions")
   specialistWorkSlots             SpecialistWorkSlot[]
   specialistAvailabilityBlocks    SpecialistAvailabilityBlock[]
   specialistSchedulePublications  SpecialistSchedulePublication[]
@@ -1301,6 +1310,39 @@ model PersonalTrainingBooking {
   @@index([ptFlow, trainerId])
   @@index([ledgerPackageId])
   @@index([seriesId])
+}
+
+/// Split PT journal row: one trainer slot, up to two clients (no payroll / 1C).
+model SplitSession {
+  id        String             @id @default(cuid())
+  clubId    String
+  trainerId String
+  startAt   DateTime
+  endAt     DateTime
+  status    SplitSessionStatus @default(SCHEDULED)
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+
+  club     Club                 @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  trainer  User                 @relation("TrainerSplitSessions", fields: [trainerId], references: [id], onDelete: Cascade)
+  members  SplitSessionMember[]
+
+  @@index([trainerId, startAt])
+  @@index([clubId, startAt])
+  @@index([status, startAt])
+}
+
+model SplitSessionMember {
+  id        String   @id @default(cuid())
+  sessionId String
+  clientId  String
+  createdAt DateTime @default(now())
+
+  session SplitSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  client  User         @relation("ClientSplitSessions", fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, clientId])
+  @@index([clientId])
 }
 
 model PersonalTrainingSessionGoal {

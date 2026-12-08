@@ -347,7 +347,9 @@ export function ScheduleWeekGrid({
             hasDuty || getDayWorkBounds(dayStr, availabilityBlocks) !== null;
           const hasLiveBooking = dayEvents.some(
             (e) =>
-              (e.kind === 'PERSONAL' || e.kind === 'GROUP') &&
+              (e.kind === 'PERSONAL' ||
+                e.kind === 'SPLIT' ||
+                e.kind === 'GROUP') &&
               !isCancelledCalendarEvent(e),
           );
           const dayOffWithBooking = !hasWork && hasLiveBooking;
@@ -502,8 +504,8 @@ export function ScheduleWeekGrid({
                           {formatTime(event.startAt)}
                         </span>
                         {onManageEvent &&
-                        event.kind === 'PERSONAL' &&
-                        event.bookingId ? (
+                        ((event.kind === 'PERSONAL' && event.bookingId) ||
+                          (event.kind === 'SPLIT' && event.splitSessionId)) ? (
                           <span
                             role="button"
                             tabIndex={0}

@@ -9,6 +9,7 @@ export function eventStateCaption(event: TrainerCalendarEvent): string {
   if (event.kind === 'DUTY') return 'Дежурство';
   if (event.kind === 'HOLD_SLOT') return eventKindLabel('HOLD_SLOT');
   if (event.kind === 'PERSONAL_BLOCK') return eventKindLabel('PERSONAL_BLOCK');
+  if (event.kind === 'SPLIT') return 'Сплит';
   if (event.kind === 'GROUP' || event.kind === 'PERSONAL') {
     if (event.outsideShift) return 'Вне смены · разрешено';
     if (event.ptControlLabel?.trim()) return event.ptControlLabel.trim();
