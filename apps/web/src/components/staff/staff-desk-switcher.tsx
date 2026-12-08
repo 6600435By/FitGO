@@ -57,7 +57,7 @@ export function StaffDeskSwitcher({
       className={cn(
         'inline-flex shrink-0 gap-0.5 p-0.5',
         variant === 'forma'
-          ? 'rounded-2xl border border-white/10 bg-white/[0.04]'
+          ? 'h-10 items-stretch rounded-2xl border border-white/10 bg-white/[0.04]'
           : 'rounded-full border border-slate-700/80 bg-slate-950/80 shadow-sm',
         className,
       )}
@@ -74,7 +74,7 @@ export function StaffDeskSwitcher({
               'touch-manipulation transition',
               variant === 'forma'
                 ? cn(
-                    'rounded-[0.875rem] px-2.5 py-1.5 text-xs font-semibold',
+                    'flex items-center rounded-[0.875rem] px-2 text-xs font-semibold tablet:px-2.5',
                     selected
                       ? 'bg-forma-500 text-ink'
                       : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white',

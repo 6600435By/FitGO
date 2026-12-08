@@ -11,7 +11,7 @@ export function FormaWordmark({
   className?: string;
   size?: 'sm' | 'md' | 'lg';
   showBadge?: boolean;
-  /** client = Форма + Фитнес студия; coach = Forma Coach */
+  /** client = Форма + Фитнес студия; coach = Forma Coach (showBadge=false → только Forma) */
   variant?: 'client' | 'coach';
 }) {
   if (variant === 'coach') {
@@ -31,14 +31,16 @@ export function FormaWordmark({
         >
           Forma
         </span>
-        <span
-          className={cn(
-            'font-display font-semibold uppercase text-forma-400',
-            size === 'lg' ? 'text-lg' : size === 'sm' ? 'text-xs' : 'text-sm',
-          )}
-        >
-          Coach
-        </span>
+        {showBadge ? (
+          <span
+            className={cn(
+              'font-display font-semibold uppercase text-forma-400',
+              size === 'lg' ? 'text-lg' : size === 'sm' ? 'text-xs' : 'text-sm',
+            )}
+          >
+            Coach
+          </span>
+        ) : null}
       </div>
     );
   }

@@ -37,6 +37,7 @@ import {
   popNavLocation,
   recordNavLocation,
 } from '@/lib/nav-history';
+import { canSwitchStaffDesk } from '@/lib/staff-desk';
 import {
   buildTrainerV2Nav,
   navItemActive,
@@ -81,6 +82,7 @@ function TrainerShellInner({ children }: { children: ReactNode }) {
   const { isEnabled } = useFeatures();
   const bp = useBreakpoint();
   const [user, setUser] = useState<AuthUser | null>(() => getUser());
+  const deskSwitch = canSwitchStaffDesk(user?.roles ?? []);
   const { summary: unreadSummary } = useChatUnread();
   const unread = unreadSummary.total;
   const [quickOpen, setQuickOpen] = useState(false);
@@ -350,8 +352,19 @@ function TrainerShellInner({ children }: { children: ReactNode }) {
                 </button>
               ) : null}
               {navMode === 'dock' ? (
-                <Link href="/trainer" className="min-w-0 touch-manipulation">
-                  <FormaWordmark size="sm" variant="coach" />
+                <Link
+                  href="/trainer"
+                  className={cn(
+                    'touch-manipulation',
+                    deskSwitch ? 'shrink-0' : 'min-w-0',
+                  )}
+                  aria-label="Forma Coach"
+                >
+                  <FormaWordmark
+                    size="sm"
+                    variant="coach"
+                    showBadge={!deskSwitch}
+                  />
                 </Link>
               ) : (
                 <div className="min-w-0">
