@@ -231,8 +231,14 @@ export class SuperAdminController {
   }
 
   @Get('overview')
-  getOverview(@CurrentUser() user: JwtPayload) {
-    return this.analytics.getClubOverview(user);
+  getOverview(
+    @CurrentUser() user: JwtPayload,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('month') month?: string,
+    @Query('preset') preset?: string,
+  ) {
+    return this.analytics.getClubOverview(user, { from, to, month, preset });
   }
 
   @Get('analytics')

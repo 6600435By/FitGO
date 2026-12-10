@@ -36,6 +36,32 @@ function toMinor(major: number): number {
   return Math.round(major * 100);
 }
 
+/** Calendar day YYYY-MM-DD in Europe/Minsk for cash-revenue bucketing. */
+function minskDayKey(d: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Minsk',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+/**
+ * Same date field as the cashRevenueMinor query window:
+ * payment/refund/sale → paidAt; personal_* → occurredAt.
+ */
+function revenueDayKey(r: Row): string | null {
+  if (
+    r.operationType === 'personal_deposit' ||
+    r.operationType === 'personal_credit' ||
+    r.operationType === 'personal_burn'
+  ) {
+    return minskDayKey(r.occurredAt);
+  }
+  if (r.paidAt) return minskDayKey(r.paidAt);
+  return minskDayKey(r.occurredAt);
+}
+
 type Row = {
   id: string;
   externalId: string;
@@ -1062,6 +1088,29 @@ export class ClubRevenueService {
     fromIso: string,
     toIso: string,
   ): Promise<number> {
+    const win = await this.cashRevenueWindow(clubId, fromIso, toIso);
+    return win.totalMinor;
+  }
+
+  /**
+   * Cash revenue for a period + per-day map (Europe/Minsk).
+   * Day totals sum to `totalMinor` (same formula as sales tab).
+   */
+  async cashRevenueWindow(
+    clubId: string,
+    fromIso: string,
+    toIso: string,
+  ): Promise<{
+    totalMinor: number;
+    payments: {
+      cashMinor: number;
+      cardMinor: number;
+      corpoMinor: number;
+      otherMinor: number;
+      refundsMinor: number;
+    };
+    byDay: Map<string, number>;
+  }> {
     // Europe/Minsk calendar day — same window as analytics moneyBlock.
     const from = new Date(`${fromIso}T00:00:00+03:00`);
     const to = new Date(`${toIso}T23:59:59.999+03:00`);
@@ -1096,21 +1145,62 @@ export class ClubRevenueService {
     const normalized = (receipts as Row[])
       .map(normalizeReceiptRow)
       .filter((r): r is Row => r != null);
+    const manualDtos: ClubRevenueManualEntryDto[] = manuals.map((m) => ({
+      id: m.id,
+      kind: m.kind as ClubRevenueManualKind,
+      amountMinor: m.amountMinor,
+      entryDate: m.entryDate.toISOString().slice(0, 10),
+      note: m.note,
+      createdAt: m.createdAt.toISOString(),
+    }));
     const summary = this.buildSummary({
       receipts: normalized,
       soldInPeriod: [],
       openDebt: [],
       formedSalesMinor: 0,
-      manuals: manuals.map((m) => ({
-        id: m.id,
-        kind: m.kind as ClubRevenueManualKind,
-        amountMinor: m.amountMinor,
-        entryDate: m.entryDate.toISOString().slice(0, 10),
-        note: m.note,
-        createdAt: m.createdAt.toISOString(),
-      })),
+      manuals: manualDtos,
     });
-    return summary.revenue.totalMinor;
+
+    const byDay = new Map<string, number>();
+    const addDay = (day: string, delta: number) => {
+      if (!day || delta === 0) return;
+      if (day < fromIso || day > toIso) return;
+      byDay.set(day, (byDay.get(day) ?? 0) + delta);
+    };
+
+    for (const r of normalized) {
+      const day = revenueDayKey(r);
+      if (!day) continue;
+      if (r.operationType === 'personal_deposit') {
+        addDay(day, toMinor(r.cash) + toMinor(r.card));
+      } else if (r.operationType === 'refund') {
+        const amt = toMinor(r.refundAmount || Math.abs(r.amount));
+        if (r.cash > 0 || r.card > 0) addDay(day, -amt);
+      } else if (
+        r.operationType === 'payment' ||
+        (r.operationType === 'sale' && r.paidAmount > 0)
+      ) {
+        addDay(day, toMinor(r.cash) + toMinor(r.card));
+      }
+    }
+    for (const m of manualDtos) {
+      if (m.kind === 'corpo' || m.kind === 'other') {
+        addDay(m.entryDate, m.amountMinor);
+      }
+    }
+
+    return {
+      totalMinor: summary.revenue.totalMinor,
+      payments: {
+        cashMinor: summary.revenue.cashMinor,
+        cardMinor: summary.revenue.cardMinor,
+        corpoMinor: summary.revenue.corpoMinor,
+        otherMinor: summary.revenue.otherMinor,
+        refundsMinor:
+          summary.revenue.refundsCashMinor + summary.revenue.refundsCardMinor,
+      },
+      byDay,
+    };
   }
 
   /**

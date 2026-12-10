@@ -1,7 +1,21 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { FitgoAnalyticsHttpProvider } from '@fitgo/1c-adapter';
-import { MembershipStatus, type GrowthInsight } from '@fitgo/shared-types';
+import {
+  MembershipStatus,
+  type ClubHomeCompareKey,
+  type ClubHomeCompareWindow,
+  type ClubHomeMetric,
+  type ClubHomeMetricCompare,
+  type ClubHomeMover,
+  type ClubHomePace,
+  type ClubHomePeriod,
+  type ClubHomeReport,
+  type ClubHomeSegment,
+  type ClubHomeSeries,
+  type ClubHomeSeriesPoint,
+  type GrowthInsight,
+} from '@fitgo/shared-types';
 import {
   AdminTaskStatus,
   AvailabilityBlockStatus,
@@ -18,10 +32,16 @@ import {
   loadPayrollSegmentSets,
 } from '../admin-sales/admin-sales-segments';
 import { ClubRevenueService } from '../admin-sales/club-revenue.service';
+import { addDaysIso, daysInclusive } from '../analytics/analytics-period';
 import type { JwtPayload } from '../auth/jwt.strategy';
 import { requireClubId } from '../auth/require-club-id';
 import { FitnessService } from '../fitness/fitness.service';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  metricDelta,
+  resolveClubHomePeriod,
+  type ClubHomePeriodQuery,
+} from './club-home-period';
 
 const CLUB_TZ = 'Europe/Minsk';
 
@@ -304,22 +324,19 @@ export class SuperAdminAnalyticsService {
     return insights.slice(0, 8);
   }
 
-  async getClubOverview(user: JwtPayload) {
+  async getClubOverview(
+    user: JwtPayload,
+    query: ClubHomePeriodQuery = {},
+  ): Promise<ClubHomeReport> {
     const clubId = requireClubId(user);
-    const today = minskParts();
-    const current = periodToDay(today.year, today.month, today.day);
-    const prevMonthDate =
-      today.month === 1
-        ? { year: today.year - 1, month: 12 }
-        : { year: today.year, month: today.month - 1 };
-    const prevMonth = periodToDay(
-      prevMonthDate.year,
-      prevMonthDate.month,
-      today.day,
-    );
-    const prevYear = periodToDay(today.year - 1, today.month, today.day);
+    const resolved = resolveClubHomePeriod(query);
+    const { period, compares: compareDefs } = resolved;
 
-    const safe = async <T>(label: string, fn: () => Promise<T>, fallback: T): Promise<T> => {
+    const safe = async <T>(
+      label: string,
+      fn: () => Promise<T>,
+      fallback: T,
+    ): Promise<T> => {
       try {
         return await fn();
       } catch (err) {
@@ -332,12 +349,21 @@ export class SuperAdminAnalyticsService {
       }
     };
 
-    const emptyVisits = {
-      available: false as const,
-      current: null,
-      prevMonth: null,
-      prevYear: null,
-      hint: 'Не удалось загрузить визиты',
+    const emptyWindow = {
+      totalMinor: 0,
+      payments: {
+        cashMinor: 0,
+        cardMinor: 0,
+        corpoMinor: 0,
+        otherMinor: 0,
+        refundsMinor: 0,
+      },
+      byDay: new Map<string, number>(),
+    };
+    const emptyVisitsWin = {
+      count: null as number | null,
+      hint: 'Не удалось загрузить визиты' as string | null,
+      byDay: new Map<string, number>(),
     };
     const emptyMix = (
       ['membership', 'training', 'spa', 'solarium', 'shop', 'corporate'] as const
@@ -348,34 +374,103 @@ export class SuperAdminAnalyticsService {
       share: 0,
     }));
 
+    const prevDef = compareDefs.find((c) => c.key === 'prev');
+    const yoyDef = compareDefs.find((c) => c.key === 'yoy');
+
     const [
-      revenueCurrent,
-      revenuePrevMonth,
-      revenuePrevYear,
-      visits,
-      salesMix,
+      revenueCur,
+      revenuePrev,
+      revenueYoy,
+      revenueFullPrev,
+      visitsCur,
+      visitsPrev,
+      visitsYoy,
+      mixCur,
+      mixPrev,
+      mixYoy,
       onShift,
-      openTasks,
+      taskStats,
       birthdayToday,
       club,
+      coverage,
     ] = await Promise.all([
-      safe('revenueCurrent', () => this.revenue.cashRevenueMinor(clubId, current.from, current.to), 0),
-      safe('revenuePrevMonth', () => this.revenue.cashRevenueMinor(clubId, prevMonth.from, prevMonth.to), 0),
-      safe('revenuePrevYear', () => this.revenue.cashRevenueMinor(clubId, prevYear.from, prevYear.to), 0),
-      safe('visits', () => this.visitCounts(clubId, current, prevMonth, prevYear), emptyVisits),
-      safe('salesMix', () => this.salesMix(clubId, current.from, current.to), emptyMix),
-      safe('onShift', () => this.onShiftToday(clubId, current.to), []),
       safe(
-        'openTasks',
-        () =>
-          this.prisma.adminTask.count({
-            where: {
-              clubId,
-              status: { in: [AdminTaskStatus.OPEN, AdminTaskStatus.IN_PROGRESS] },
-            },
-          }),
-        0,
+        'revenueCur',
+        () => this.revenue.cashRevenueWindow(clubId, period.from, period.to),
+        emptyWindow,
       ),
+      safe(
+        'revenuePrev',
+        () =>
+          prevDef
+            ? this.revenue.cashRevenueWindow(clubId, prevDef.from, prevDef.to)
+            : Promise.resolve(emptyWindow),
+        emptyWindow,
+      ),
+      safe(
+        'revenueYoy',
+        () =>
+          yoyDef
+            ? this.revenue.cashRevenueWindow(clubId, yoyDef.from, yoyDef.to)
+            : Promise.resolve(emptyWindow),
+        emptyWindow,
+      ),
+      safe(
+        'revenueFullPrev',
+        () => {
+          const full = resolved.fullPrevMonth ?? resolved.fullPrevQuarter;
+          if (!full || period.status !== 'open') {
+            return Promise.resolve(null as number | null);
+          }
+          return this.revenue.cashRevenueMinor(clubId, full.from, full.to);
+        },
+        null as number | null,
+      ),
+      safe(
+        'visitsCur',
+        () => this.uniqueClientDays(clubId, period.from, period.to),
+        emptyVisitsWin,
+      ),
+      safe(
+        'visitsPrev',
+        () =>
+          prevDef
+            ? this.uniqueClientDays(clubId, prevDef.from, prevDef.to)
+            : Promise.resolve(emptyVisitsWin),
+        emptyVisitsWin,
+      ),
+      safe(
+        'visitsYoy',
+        () =>
+          yoyDef
+            ? this.uniqueClientDays(clubId, yoyDef.from, yoyDef.to)
+            : Promise.resolve(emptyVisitsWin),
+        emptyVisitsWin,
+      ),
+      safe('mixCur', () => this.salesMix(clubId, period.from, period.to), emptyMix),
+      safe(
+        'mixPrev',
+        () =>
+          prevDef
+            ? this.salesMix(clubId, prevDef.from, prevDef.to)
+            : Promise.resolve(emptyMix),
+        emptyMix,
+      ),
+      safe(
+        'mixYoy',
+        () =>
+          yoyDef
+            ? this.salesMix(clubId, yoyDef.from, yoyDef.to)
+            : Promise.resolve(emptyMix),
+        emptyMix,
+      ),
+      safe('onShift', () => this.onShiftToday(clubId, period.asOf), []),
+      safe('taskStats', () => this.taskAttentionStats(clubId), {
+        openTasks: 0,
+        overdue: 0,
+        unassigned: 0,
+        rework: 0,
+      }),
       safe(
         'birthdayToday',
         () =>
@@ -399,25 +494,262 @@ export class SuperAdminAnalyticsService {
           }),
         null,
       ),
+      safe('coverage', () => this.overviewCoverage(clubId), {
+        revenueSince: null,
+        visitsSince: null,
+      }),
     ]);
 
+    const compareWindows: ClubHomeCompareWindow[] = compareDefs.map((c) => {
+      const since = coverage.revenueSince;
+      const covered = !since || since <= c.from;
+      return {
+        key: c.key,
+        from: c.from,
+        to: c.to,
+        label: c.label,
+        covered,
+        hint: covered ? null : `В кэше с ${since}`,
+      };
+    });
+
+    const buildMetricCompares = (
+      current: number,
+      prevVal: number | null,
+      yoyVal: number | null,
+      kind: 'revenue' | 'visits',
+    ): ClubHomeMetricCompare[] => {
+      const out: ClubHomeMetricCompare[] = [];
+      for (const w of compareWindows) {
+        const since =
+          kind === 'visits' ? coverage.visitsSince : coverage.revenueSince;
+        const covered = !since || since <= w.from;
+        const raw = w.key === 'prev' ? prevVal : yoyVal;
+        if (!covered) {
+          out.push({
+            key: w.key,
+            value: null,
+            deltaAbs: null,
+            deltaPct: null,
+            hint:
+              kind === 'visits'
+                ? `Визиты в кэше с ${since}`
+                : `Выручка в кэше с ${since}`,
+          });
+          continue;
+        }
+        if (raw == null) {
+          out.push({
+            key: w.key,
+            value: null,
+            deltaAbs: null,
+            deltaPct: null,
+            hint:
+              kind === 'visits'
+                ? 'Нет данных визитов за окно'
+                : 'Нет данных выручки за окно',
+          });
+          continue;
+        }
+        const { deltaAbs, deltaPct } = metricDelta(current, raw);
+        out.push({
+          key: w.key,
+          value: raw,
+          deltaAbs,
+          deltaPct,
+          hint: null,
+        });
+      }
+      return out;
+    };
+
+    const visitsAvailable = visitsCur.count != null;
+    const revenueMetric: ClubHomeMetric = {
+      value: revenueCur.totalMinor,
+      compares: buildMetricCompares(
+        revenueCur.totalMinor,
+        prevDef ? revenuePrev.totalMinor : null,
+        yoyDef ? revenueYoy.totalMinor : null,
+        'revenue',
+      ),
+      pace: buildPace({
+        period,
+        current: revenueCur.totalMinor,
+        fullPrev: revenueFullPrev,
+        fullPrevYtdEnd: resolved.fullPrevYtdEnd ?? null,
+      }),
+    };
+
+    const visitsMetric: ClubHomeMetric = {
+      value: visitsCur.count ?? 0,
+      unavailable: !visitsAvailable,
+      hint: visitsCur.hint ?? null,
+      compares: visitsAvailable
+        ? buildMetricCompares(
+            visitsCur.count ?? 0,
+            prevDef ? visitsPrev.count : null,
+            yoyDef ? visitsYoy.count : null,
+            'visits',
+          )
+        : compareWindows.map((w) => ({
+            key: w.key,
+            value: null,
+            deltaAbs: null,
+            deltaPct: null,
+            hint: visitsCur.hint ?? 'Визиты недоступны',
+          })),
+      // Unique client-days pace is hard to read — revenue only.
+      pace: null,
+    };
+
+    const seriesCompareKey: ClubHomeCompareKey =
+      prevDef != null ? 'prev' : 'yoy';
+    const seriesCompareRev =
+      seriesCompareKey === 'prev' ? revenuePrev.byDay : revenueYoy.byDay;
+    const seriesCompareVis =
+      seriesCompareKey === 'prev' ? visitsPrev.byDay : visitsYoy.byDay;
+    const seriesCompareFrom =
+      seriesCompareKey === 'prev' ? prevDef?.from : yoyDef?.from;
+    const seriesCompareTo =
+      seriesCompareKey === 'prev' ? prevDef?.to : yoyDef?.to;
+
+    const series = buildHomeSeries({
+      from: period.from,
+      to: period.to,
+      asOf: period.asOf,
+      status: period.status,
+      revenueByDay: revenueCur.byDay,
+      visitsByDay: visitsCur.byDay,
+      compareRevenueByDay: seriesCompareRev,
+      compareVisitsByDay: seriesCompareVis,
+      compareFrom: seriesCompareFrom ?? null,
+      compareTo: seriesCompareTo ?? null,
+      compareKey: seriesCompareKey,
+    });
+
+    const prevMixMap = new Map(mixPrev.map((s) => [s.key, s.amountMinor]));
+    const yoyMixMap = new Map(mixYoy.map((s) => [s.key, s.amountMinor]));
+    const segments: ClubHomeSegment[] = mixCur.map((s) => {
+      const compares: ClubHomeMetricCompare[] = [];
+      for (const w of compareWindows) {
+        const since = coverage.revenueSince;
+        const covered = !since || since <= w.from;
+        const raw =
+          w.key === 'prev'
+            ? (prevMixMap.get(s.key) ?? 0)
+            : (yoyMixMap.get(s.key) ?? 0);
+        if (!covered) {
+          compares.push({
+            key: w.key,
+            value: null,
+            deltaAbs: null,
+            deltaPct: null,
+            hint: `Выручка в кэше с ${since}`,
+          });
+          continue;
+        }
+        const { deltaAbs, deltaPct } = metricDelta(s.amountMinor, raw);
+        compares.push({
+          key: w.key,
+          value: raw,
+          deltaAbs,
+          deltaPct,
+          hint: null,
+        });
+      }
+      return {
+        key: s.key,
+        label: s.label,
+        amountMinor: s.amountMinor,
+        share: s.share,
+        compares,
+      };
+    });
+
+    const movers = buildMovers(segments, seriesCompareKey);
+
+    const narrative = buildOverviewNarrative({
+      revenue: revenueMetric,
+      visits: visitsMetric,
+      movers,
+      compareWindows,
+    });
+
     return {
-      asOf: current.to,
       currency: club?.currency ?? 'BYN',
-      onShift,
-      openTasks,
-      birthdayToday,
-      revenue: {
-        currentMinor: revenueCurrent,
-        prevMonthMinor: revenuePrevMonth,
-        prevYearMinor: revenuePrevYear,
-        from: current.from,
-        to: current.to,
-        prevMonthTo: prevMonth.to,
-        prevYearTo: prevYear.to,
+      period,
+      compares: compareWindows,
+      narrative,
+      revenue: revenueMetric,
+      visits: visitsMetric,
+      payments: revenueCur.payments,
+      series,
+      segments,
+      movers,
+      now: {
+        onShift,
+        openTasks: taskStats.openTasks,
+        overdue: taskStats.overdue,
+        unassigned: taskStats.unassigned,
+        rework: taskStats.rework,
+        birthdayToday,
       },
-      visits,
-      salesMix,
+      coverage,
+    };
+  }
+
+  private async overviewCoverage(clubId: string) {
+    const [rev, visit] = await Promise.all([
+      this.prisma.clubRevenueEntry.findFirst({
+        where: { clubId, isActive: true },
+        orderBy: { paidAt: 'asc' },
+        select: { paidAt: true, occurredAt: true },
+      }),
+      this.prisma.clubHallVisit.findFirst({
+        where: { clubId, isActive: true },
+        orderBy: { visitDate: 'asc' },
+        select: { visitDate: true },
+      }),
+    ]);
+    const revDate = rev?.paidAt ?? rev?.occurredAt ?? null;
+    return {
+      revenueSince: revDate ? moscowDayKey(revDate) : null,
+      visitsSince: visit?.visitDate?.slice(0, 10) ?? null,
+    };
+  }
+
+  private async taskAttentionStats(clubId: string) {
+    const rows = await this.prisma.adminTask.findMany({
+      where: {
+        clubId,
+        status: { in: [AdminTaskStatus.OPEN, AdminTaskStatus.IN_PROGRESS] },
+      },
+      select: {
+        dueAt: true,
+        nextActionAt: true,
+        assigneeId: true,
+        reworkCount: true,
+      },
+    });
+    const now = Date.now();
+    let overdue = 0;
+    let unassigned = 0;
+    let rework = 0;
+    for (const t of rows) {
+      if (
+        (t.dueAt && t.dueAt.getTime() < now) ||
+        (t.nextActionAt && t.nextActionAt.getTime() < now)
+      ) {
+        overdue += 1;
+      }
+      if (!t.assigneeId) unassigned += 1;
+      if ((t.reworkCount ?? 0) > 0) rework += 1;
+    }
+    return {
+      openTasks: rows.length,
+      overdue,
+      unassigned,
+      rework,
     };
   }
 
@@ -645,8 +977,22 @@ export class SuperAdminAnalyticsService {
     clubId: string,
     from: string,
     to: string,
-  ): Promise<{ count: number | null; hint: string | null }> {
+  ): Promise<{
+    count: number | null;
+    hint: string | null;
+    byDay: Map<string, number>;
+  }> {
     const keys = new Set<string>();
+    const emptyByDay = () => new Map<string, number>();
+    const byDayFromKeys = (set: Set<string>) => {
+      const map = new Map<string, number>();
+      for (const key of set) {
+        const day = key.split('|')[1];
+        if (!day) continue;
+        map.set(day, (map.get(day) ?? 0) + 1);
+      }
+      return map;
+    };
     const rangeStart = new Date(`${from}T00:00:00+03:00`);
     const rangeEnd = new Date(`${to}T23:59:59.999+03:00`);
 
@@ -803,7 +1149,11 @@ export class SuperAdminAnalyticsService {
     if (hallFromCache || keys.size > 0) {
       // Prefer full union from cache when hall rows exist.
       if (hallFromCache) {
-        return { count: keys.size, hint: null };
+        return {
+          count: keys.size,
+          hint: null,
+          byDay: byDayFromKeys(keys),
+        };
       }
       // No hall rows but PT/SPA present — try Analytics hall add-on.
       const provider = this.analyticsProvider();
@@ -811,13 +1161,22 @@ export class SuperAdminAnalyticsService {
         try {
           const hall = await provider.getVisitCount({ from, to });
           if (hall != null) {
-            return { count: hall + serviceOnlySize, hint: null };
+            // Scalar hall add-on — daily series only from service keys.
+            return {
+              count: hall + serviceOnlySize,
+              hint: null,
+              byDay: byDayFromKeys(keys),
+            };
           }
         } catch {
           /* fall through */
         }
       }
-      return { count: keys.size, hint: null };
+      return {
+        count: keys.size,
+        hint: null,
+        byDay: byDayFromKeys(keys),
+      };
     }
 
     // Empty cache: hall-only Analytics fallback.
@@ -826,6 +1185,7 @@ export class SuperAdminAnalyticsService {
       return {
         count: null,
         hint: 'Нет кэша визитов и нет FitGO Analytics (FORMA_ANALYTICS_URL).',
+        byDay: emptyByDay(),
       };
     }
     try {
@@ -834,13 +1194,15 @@ export class SuperAdminAnalyticsService {
         return {
           count: null,
           hint: '1С не вернула число визитов зала.',
+          byDay: emptyByDay(),
         };
       }
-      return { count: hall, hint: null };
+      return { count: hall, hint: null, byDay: emptyByDay() };
     } catch {
       return {
         count: null,
         hint: 'В публикации analytics нет GET /v1/stats/visits (Документ.Посещение). Добавьте шаблон StatsVisits и обновите модули продаж.',
+        byDay: emptyByDay(),
       };
     }
   }
@@ -858,6 +1220,310 @@ export class SuperAdminAnalyticsService {
     if (provider === 'mock') return true;
     return !!clubExternalId;
   }
+}
+
+function buildPace(input: {
+  period: ClubHomePeriod;
+  current: number;
+  fullPrev: number | null;
+  fullPrevYtdEnd: string | null;
+}): ClubHomePace | null {
+  if (input.period.status !== 'open') return null;
+  if (
+    input.period.preset !== 'mtd' &&
+    input.period.preset !== 'month' &&
+    input.period.preset !== 'qtd' &&
+    input.period.preset !== 'ytd'
+  ) {
+    return null;
+  }
+  const days = Math.max(1, input.period.elapsedDays);
+  const perDay = Math.round(input.current / days);
+  const projected = Math.round(perDay * input.period.bucketDays);
+  if (input.period.preset === 'ytd') {
+    return { perDay, projected };
+  }
+  if (input.fullPrev == null) {
+    return { perDay, projected };
+  }
+  const { deltaAbs, deltaPct } = metricDelta(projected, input.fullPrev);
+  return {
+    perDay,
+    projected,
+    versusFullPrevAbs: deltaAbs,
+    versusFullPrevPct: deltaPct,
+  };
+}
+
+function weekdayMinsk(iso: string): number {
+  // 0=Mon .. 6=Sun
+  const d = new Date(`${iso}T12:00:00+03:00`);
+  const js = d.getUTCDay(); // 0=Sun
+  return js === 0 ? 6 : js - 1;
+}
+
+function dayLabel(iso: string) {
+  const day = Number(iso.slice(8));
+  return String(day);
+}
+
+function buildHomeSeries(input: {
+  from: string;
+  to: string;
+  asOf: string;
+  status: 'open' | 'closed';
+  revenueByDay: Map<string, number>;
+  visitsByDay: Map<string, number>;
+  compareRevenueByDay: Map<string, number>;
+  compareVisitsByDay: Map<string, number>;
+  compareFrom: string | null;
+  compareTo: string | null;
+  compareKey: ClubHomeCompareKey;
+}): ClubHomeSeries {
+  const len = daysInclusive(input.from, input.to);
+  const grain = len <= 45 ? 'day' : len <= 120 ? 'week' : 'month';
+  const points: ClubHomeSeriesPoint[] = [];
+
+  if (grain === 'day') {
+    let cursor = input.from;
+    let offset = 0;
+    while (cursor <= input.to) {
+      const compareDay =
+        input.compareFrom != null
+          ? addDaysIso(input.compareFrom, offset)
+          : null;
+      const compareOk =
+        compareDay != null &&
+        input.compareTo != null &&
+        compareDay <= input.compareTo;
+      points.push({
+        label: dayLabel(cursor),
+        from: cursor,
+        to: cursor,
+        revenueMinor: input.revenueByDay.get(cursor) ?? 0,
+        visits: input.visitsByDay.get(cursor) ?? 0,
+        compareRevenueMinor: compareOk
+          ? (input.compareRevenueByDay.get(compareDay!) ?? 0)
+          : null,
+        compareVisits: compareOk
+          ? (input.compareVisitsByDay.get(compareDay!) ?? 0)
+          : null,
+        weekend: weekdayMinsk(cursor) >= 5,
+        isToday: input.status === 'open' && cursor === input.asOf,
+      });
+      cursor = addDaysIso(cursor, 1);
+      offset += 1;
+    }
+  } else if (grain === 'week') {
+    let cursor = input.from;
+    let offset = 0;
+    while (cursor <= input.to) {
+      const end = (() => {
+        let e = cursor;
+        let n = 0;
+        while (n < 6 && addDaysIso(e, 1) <= input.to) {
+          e = addDaysIso(e, 1);
+          n += 1;
+        }
+        return e;
+      })();
+      const days = daysInclusive(cursor, end);
+      let rev = 0;
+      let vis = 0;
+      let cmpRev: number | null = input.compareFrom != null ? 0 : null;
+      let cmpVis: number | null = input.compareFrom != null ? 0 : null;
+      for (let i = 0; i < days; i++) {
+        const day = addDaysIso(cursor, i);
+        rev += input.revenueByDay.get(day) ?? 0;
+        vis += input.visitsByDay.get(day) ?? 0;
+        if (input.compareFrom != null && input.compareTo != null) {
+          const cd = addDaysIso(input.compareFrom, offset + i);
+          if (cd <= input.compareTo) {
+            cmpRev = (cmpRev ?? 0) + (input.compareRevenueByDay.get(cd) ?? 0);
+            cmpVis = (cmpVis ?? 0) + (input.compareVisitsByDay.get(cd) ?? 0);
+          }
+        }
+      }
+      points.push({
+        label: dayLabel(cursor),
+        from: cursor,
+        to: end,
+        revenueMinor: rev,
+        visits: vis,
+        compareRevenueMinor: cmpRev,
+        compareVisits: cmpVis,
+        isToday:
+          input.status === 'open' &&
+          cursor <= input.asOf &&
+          end >= input.asOf,
+      });
+      cursor = addDaysIso(end, 1);
+      offset += days;
+    }
+  } else {
+    // month grain
+    let cursor = input.from;
+    while (cursor <= input.to) {
+      const y = Number(cursor.slice(0, 4));
+      const m = Number(cursor.slice(5, 7));
+      const monthEnd = `${y}-${String(m).padStart(2, '0')}-${String(
+        new Date(Date.UTC(y, m, 0)).getUTCDate(),
+      ).padStart(2, '0')}`;
+      const end = monthEnd < input.to ? monthEnd : input.to;
+      let rev = 0;
+      let vis = 0;
+      let d = cursor;
+      while (d <= end) {
+        rev += input.revenueByDay.get(d) ?? 0;
+        vis += input.visitsByDay.get(d) ?? 0;
+        d = addDaysIso(d, 1);
+      }
+      // Compare by same month offset from compareFrom
+      let cmpRev: number | null = null;
+      let cmpVis: number | null = null;
+      if (input.compareFrom != null && input.compareTo != null) {
+        const monthsFromStart =
+          (y - Number(input.from.slice(0, 4))) * 12 +
+          (m - Number(input.from.slice(5, 7)));
+        const cy = Number(input.compareFrom.slice(0, 4));
+        const cm = Number(input.compareFrom.slice(5, 7));
+        const total = cy * 12 + (cm - 1) + monthsFromStart;
+        const cmpY = Math.floor(total / 12);
+        const cmpM = (total % 12) + 1;
+        const cmpStart = `${cmpY}-${String(cmpM).padStart(2, '0')}-01`;
+        const cmpMonthEnd = `${cmpY}-${String(cmpM).padStart(2, '0')}-${String(
+          new Date(Date.UTC(cmpY, cmpM, 0)).getUTCDate(),
+        ).padStart(2, '0')}`;
+        const cmpEnd =
+          cmpMonthEnd < input.compareTo ? cmpMonthEnd : input.compareTo;
+        if (cmpStart <= input.compareTo) {
+          cmpRev = 0;
+          cmpVis = 0;
+          let cd = cmpStart < input.compareFrom ? input.compareFrom : cmpStart;
+          while (cd <= cmpEnd) {
+            cmpRev += input.compareRevenueByDay.get(cd) ?? 0;
+            cmpVis += input.compareVisitsByDay.get(cd) ?? 0;
+            cd = addDaysIso(cd, 1);
+          }
+        }
+      }
+      const monthNames = [
+        'янв',
+        'фев',
+        'мар',
+        'апр',
+        'май',
+        'июн',
+        'июл',
+        'авг',
+        'сен',
+        'окт',
+        'ноя',
+        'дек',
+      ];
+      points.push({
+        label: monthNames[m - 1] ?? cursor.slice(5, 7),
+        from: cursor,
+        to: end,
+        revenueMinor: rev,
+        visits: vis,
+        compareRevenueMinor: cmpRev,
+        compareVisits: cmpVis,
+      });
+      cursor = addDaysIso(end, 1);
+    }
+  }
+
+  return {
+    grain,
+    compareKey: input.compareKey,
+    points,
+  };
+}
+
+function buildMovers(
+  segments: ClubHomeSegment[],
+  compareKey: ClubHomeCompareKey,
+): ClubHomeMover[] {
+  const scored = segments
+    .map((s) => {
+      const cmp = s.compares.find((c) => c.key === compareKey);
+      const delta = cmp?.deltaAbs ?? 0;
+      return {
+        key: s.key,
+        label: s.label,
+        deltaAbsMinor: delta,
+        direction: (delta >= 0 ? 'up' : 'down') as 'up' | 'down',
+        compareKey,
+      };
+    })
+    .filter((m) => m.deltaAbsMinor !== 0)
+    .sort((a, b) => Math.abs(b.deltaAbsMinor) - Math.abs(a.deltaAbsMinor));
+  return scored.slice(0, 3);
+}
+
+function buildOverviewNarrative(input: {
+  revenue: ClubHomeMetric;
+  visits: ClubHomeMetric;
+  movers: ClubHomeMover[];
+  compareWindows: ClubHomeCompareWindow[];
+}): ClubHomeReport['narrative'] {
+  const prevWin = input.compareWindows.find((c) => c.key === 'prev');
+  if (prevWin && !prevWin.covered) return null;
+  const revPrev = input.revenue.compares.find((c) => c.key === 'prev');
+  const visPrev = input.visits.compares.find((c) => c.key === 'prev');
+  // Prefer prev; fall back to yoy for YTD
+  const revCmp =
+    revPrev ?? input.revenue.compares.find((c) => c.key === 'yoy');
+  const visCmp =
+    visPrev ?? input.visits.compares.find((c) => c.key === 'yoy');
+  if (!revCmp || revCmp.deltaPct == null) return null;
+
+  const revPct = revCmp.deltaPct;
+  const visPct =
+    input.visits.unavailable || visCmp?.deltaPct == null
+      ? null
+      : visCmp.deltaPct;
+
+  if (visPct != null && revPct <= -8 && visPct <= -8) {
+    return {
+      severity: 'critical',
+      text: 'Слабее и по деньгам, и по визитам к прошлому окну.',
+    };
+  }
+  if (revPct >= 8 && visPct != null && visPct <= -5) {
+    return {
+      severity: 'warning',
+      text: 'Деньги растут при меньшей посещаемости.',
+    };
+  }
+  if (revPct <= -8 && visPct != null && visPct >= 5) {
+    return {
+      severity: 'warning',
+      text: 'Визиты растут, а выручка отстаёт.',
+    };
+  }
+  if (revPct >= 8 && (visPct == null || visPct >= 0)) {
+    return {
+      severity: 'success',
+      text: 'Период сильнее прошлого окна по выручке.',
+    };
+  }
+  const top = input.movers[0];
+  if (top && Math.abs(top.deltaAbsMinor) >= 10000) {
+    const sign = top.direction === 'up' ? 'растёт' : 'падает';
+    return {
+      severity: 'info',
+      text: `Главный сдвиг в составе: ${top.label} ${sign}.`,
+    };
+  }
+  if (Math.abs(revPct) < 3 && (visPct == null || Math.abs(visPct) < 3)) {
+    return {
+      severity: 'info',
+      text: 'Без заметного отклонения от прошлого окна.',
+    };
+  }
+  return null;
 }
 
 function minskParts(d = new Date()) {

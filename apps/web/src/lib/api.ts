@@ -59,6 +59,7 @@ import {
   type StaffAuditLogItem,
   type AppUsageReport,
   type ClubAnalyticsReport,
+  type ClubHomeReport,
   type ManagerEfficiencyBlock,
   type StaffAnalyticsReport,
   type PricingAnalyticsReport,
@@ -3207,43 +3208,32 @@ export const api = {
       body: JSON.stringify({ rules }),
     }, token),
 
-  superAdminOverview: (token: string) =>
-    request<{
-      asOf: string;
-      currency: string;
-      onShift: Array<{
-        userId: string;
-        name: string;
-        role: string;
-        startAt: string;
-        endAt: string;
-      }>;
-      openTasks: number;
-      /** Open BIRTHDAY tasks for today (DB only). */
-      birthdayToday: number;
-      revenue: {
-        currentMinor: number;
-        prevMonthMinor: number;
-        prevYearMinor: number;
-        from: string;
-        to: string;
-        prevMonthTo: string;
-        prevYearTo: string;
-      };
-      visits: {
-        available: boolean;
-        current: number | null;
-        prevMonth: number | null;
-        prevYear: number | null;
-        hint: string | null;
-      };
-      salesMix: Array<{
-        key: string;
-        label: string;
-        amountMinor: number;
-        share: number;
-      }>;
-    }>('/super-admin/overview', {}, token),
+  superAdminOverview: (
+    token: string,
+    opts?: {
+      from?: string;
+      to?: string;
+      month?: string;
+      preset?: string;
+      signal?: AbortSignal;
+    },
+  ) => {
+    const q = new URLSearchParams();
+    if (opts?.from && opts?.to) {
+      q.set('from', opts.from);
+      q.set('to', opts.to);
+    } else if (opts?.month) {
+      q.set('month', opts.month);
+    } else if (opts?.preset) {
+      q.set('preset', opts.preset);
+    }
+    const qs = q.toString();
+    return request<ClubHomeReport>(
+      `/super-admin/overview${qs ? `?${qs}` : ''}`,
+      opts?.signal ? { signal: opts.signal } : {},
+      token,
+    );
+  },
 
   superAdminAnalytics: (token: string, period?: '7d' | '30d' | '90d') => {
     const q = period ? `?period=${period}` : '';
