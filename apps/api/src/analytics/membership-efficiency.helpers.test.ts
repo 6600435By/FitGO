@@ -6,12 +6,14 @@ import { DEFAULT_MEMBERSHIP_FAMILIES } from './membership-efficiency.defaults';
 import {
   allocateRetailPrice,
   breakevenVisits,
+  buildMembershipInsights,
   burnedValueMinor,
   buildWaterfall,
   computeCostBreakdown,
   gpCostPerVisit,
   matchFamily,
   matchSaleToMembership,
+  membershipTrainerVisitContribution,
   parseMonthsFromTitle,
   parseStartFromBasis,
   utilizationIndex,
@@ -159,6 +161,110 @@ const ediny = DEFAULT_MEMBERSHIP_FAMILIES.find((f) => f.id === 'ediny')!;
   const buckets = visitDistributionBuckets([0, 0, 3, 6, 10, 15]);
   assert.equal(buckets.find((b) => b.key === '0')!.count, 2);
   assert.equal(buckets.find((b) => b.key === '13+')!.count, 1);
+}
+
+{
+  // 40 BYN / 8 people → 5 BYN share; class cost 7 → +2; class cost 4 → −1
+  assert.equal(
+    Math.round(
+      membershipTrainerVisitContribution({
+        classCostMinor: 700,
+        sessionEarnMinor: 4000,
+        attended: 8,
+      }),
+    ),
+    200,
+  );
+  assert.equal(
+    Math.round(
+      membershipTrainerVisitContribution({
+        classCostMinor: 400,
+        sessionEarnMinor: 4000,
+        attended: 8,
+      }),
+    ),
+    -100,
+  );
+}
+
+{
+  const manyIncomplete = Array.from({ length: 5 }, (_, i) => ({
+    name: `Карточка ${i + 1}`,
+    soldCount: 4,
+    marginPct: 40,
+    marginMinor: 5000,
+    breakevenPriceMinor: 8000,
+    avgPaidMinor: 10000,
+    compositionComplete: false,
+    ptUsePct: 50,
+    personalAccountUsePct: null,
+    soldWithDiscountShare: null,
+    priceHeadroomPct: 20,
+  }));
+  const belowBe = [
+    {
+      name: 'Убыток А',
+      soldCount: 5,
+      marginPct: -10,
+      marginMinor: -2000,
+      breakevenPriceMinor: 15000,
+      avgPaidMinor: 10000,
+      compositionComplete: true,
+      ptUsePct: 40,
+      personalAccountUsePct: null,
+      soldWithDiscountShare: null,
+      priceHeadroomPct: -20,
+    },
+    {
+      name: 'Убыток Б',
+      soldCount: 4,
+      marginPct: -5,
+      marginMinor: -1000,
+      breakevenPriceMinor: 12000,
+      avgPaidMinor: 9000,
+      compositionComplete: true,
+      ptUsePct: 40,
+      personalAccountUsePct: null,
+      soldWithDiscountShare: null,
+      priceHeadroomPct: -10,
+    },
+    {
+      // soldCount=0 must not become a critical row even with incomplete composition
+      name: 'Нулевая',
+      soldCount: 0,
+      marginPct: null,
+      marginMinor: 0,
+      breakevenPriceMinor: 5000,
+      avgPaidMinor: 0,
+      compositionComplete: false,
+      ptUsePct: null,
+      personalAccountUsePct: null,
+      soldWithDiscountShare: null,
+      priceHeadroomPct: null,
+    },
+  ];
+  const insights = buildMembershipInsights({
+    families: [],
+    products: [...manyIncomplete, ...belowBe],
+    discounts: [],
+    lowFillClassTitles: [],
+    dataQualityWarning: null,
+    currency: 'BYN',
+  });
+  const incomplete = insights.filter((i) => i.title === 'Состав не заполнен');
+  assert.equal(incomplete.length, 1);
+  assert.match(incomplete[0]!.body, /5 проданных/);
+  const be = insights.filter((i) => i.title === 'Цена ниже безубыточной');
+  assert.equal(be.length, 1);
+  assert.match(be[0]!.body, /2 карточек/);
+  assert.equal(
+    insights.filter((i) => i.title.includes('Нулевая')).length,
+    0,
+  );
+  assert.equal(
+    insights.filter((i) => i.title.includes('Карточка')).length,
+    0,
+  );
 }
 
 console.log('membership-efficiency.helpers.test.ts: ok');

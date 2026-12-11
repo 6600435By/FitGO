@@ -19,8 +19,10 @@ export function TrainersTab({ report }: { report: MembershipTrainersReport }) {
     <div className="card space-y-2 overflow-x-auto">
       <h3 className="font-semibold">Тренеры и занятия</h3>
       <p className="text-xs text-slate-500">
-        Экон. выручка = сумма стоимости визита абонементных клиентов (+ unit
-        price остальных). Маржа = выручка − начисление тренеру.
+        Только визиты с абонементом. Экон. выручка = сумма средних стоимостей
+        занятия ГП из этих абонементов. Начисление = доля ставки занятия на
+        этих людей (ставка / число пришедших). Маржа = выручка − начисление:
+        минус, если абонемент не покрывает долю тренера.
       </p>
       <table className="w-full min-w-[640px] text-left text-sm">
         <thead className="text-xs text-slate-500">

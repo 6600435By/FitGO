@@ -1,9 +1,11 @@
 'use client';
 
 import type {
+  AnalyticInsight,
   MembershipEfficiencyReport,
   MembershipProductCatalogRow,
 } from '@fitgo/shared-types';
+import { useMemo, useState } from 'react';
 import { MetricCard } from '../metric-card';
 import {
   ServicePromiseBlock,
@@ -23,15 +25,39 @@ export function OverviewTab({
 }) {
   const currency = report.currency;
   const k = report.kpis;
+  const [showInfo, setShowInfo] = useState(false);
+
+  const { primary, info } = useMemo(() => {
+    const primaryList: AnalyticInsight[] = [];
+    const infoList: AnalyticInsight[] = [];
+    for (const ins of report.insights) {
+      if (ins.severity === 'info') infoList.push(ins);
+      else primaryList.push(ins);
+    }
+    return { primary: primaryList, info: infoList };
+  }, [report.insights]);
+
+  const visibleInsights = showInfo ? [...primary, ...info] : primary;
 
   return (
     <div className="space-y-4">
-      {report.insights.length > 0 && (
+      {(primary.length > 0 || info.length > 0) && (
         <div className="card space-y-2">
-          <h3 className="font-semibold">Выводы</h3>
-          {report.insights.map((ins, i) => (
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-semibold">Выводы</h3>
+            {info.length > 0 && (
+              <button
+                type="button"
+                className="text-xs text-fitgo-400 hover:underline"
+                onClick={() => setShowInfo((v) => !v)}
+              >
+                {showInfo ? 'Свернуть заметки' : `Ещё ${info.length}`}
+              </button>
+            )}
+          </div>
+          {visibleInsights.map((ins, i) => (
             <div
-              key={i}
+              key={`${ins.title}-${i}`}
               className={`rounded-xl p-3 text-sm ${
                 ins.severity === 'critical'
                   ? 'bg-rose-500/10'
@@ -47,6 +73,11 @@ export function OverviewTab({
               {ins.action && <p className="mt-1 text-fitgo-400">{ins.action}</p>}
             </div>
           ))}
+          {visibleInsights.length === 0 && info.length > 0 && !showInfo && (
+            <p className="text-sm text-slate-500">
+              Критичных отклонений нет. Есть {info.length} заметок.
+            </p>
+          )}
         </div>
       )}
 
@@ -86,7 +117,7 @@ export function OverviewTab({
           currency={currency}
         />
         <MetricCard
-          label="Маржа на 1 посещение"
+          label="Доступ ГП − тренер"
           metric={k.marginPerVisitMinor}
           currency={currency}
         />
@@ -99,7 +130,11 @@ export function OverviewTab({
         </div>
         <div className="card">
           <h3 className="mb-2 font-semibold">Обещано / использовано / сгорело</h3>
-          <ServicePromiseBlock rows={report.servicePromise} currency={currency} />
+          <ServicePromiseBlock
+            rows={report.servicePromise}
+            currency={currency}
+            basis={report.basis}
+          />
         </div>
       </div>
 
@@ -258,7 +293,7 @@ function FamiliesTable({
               Зал/мес
             </th>
             <th className="py-1 pr-2" title="Доля доступа ГП / визиты">
-              ₽/визит
+              Доступ/визит
             </th>
             <th className="py-1 pr-2" title="Начисление тренеру на посетителя">
               Тренер

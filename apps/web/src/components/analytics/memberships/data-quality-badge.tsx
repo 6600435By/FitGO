@@ -23,9 +23,9 @@ export function DataQualityBadge({
       }`}
       title={quality.warning ?? undefined}
     >
-      Данные: Doc {cov(quality.packageDocCoverage)} · визиты{' '}
+      Данные: док. абонемента {cov(quality.packageDocCoverage)} · визиты{' '}
       {cov(visitLink)} · ЛС {cov(quality.personalAccountCoverage)} · скидки{' '}
-      {cov(quality.discountMatchCoverage)} · тренер ГП{' '}
+      {cov(quality.discountMatchCoverage)} · ставка тренера ГП{' '}
       {cov(quality.gpTrainerRateCoverage)}
       {quality.profilesNeedingReview > 0 && (
         <> · карточек на проверку {quality.profilesNeedingReview}</>

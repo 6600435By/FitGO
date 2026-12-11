@@ -75,6 +75,7 @@ import {
   isoDay,
   matchFamily,
   median,
+  membershipTrainerVisitContribution,
   monthsBetween,
   normalizeName,
   parseMonthsFromTitle,
@@ -569,6 +570,7 @@ export class MembershipEfficiencyService {
           name: p.name,
           soldCount: p.soldCount,
           marginPct: p.marginPct,
+          marginMinor: p.marginMinor,
           breakevenPriceMinor: p.breakevenPriceMinor,
           avgPaidMinor: p.avgPaidMinor,
           compositionComplete: p.compositionComplete,
@@ -584,6 +586,7 @@ export class MembershipEfficiencyService {
       })),
       lowFillClassTitles: [],
       dataQualityWarning: warning,
+      currency,
     });
 
     const ranked = products
@@ -656,7 +659,7 @@ export class MembershipEfficiencyService {
         }),
         marginPerVisitMinor: metric(marginPv ?? 0, null, {
           unit: "money",
-          hint: "Стоимость визита минус оплата тренеру на человека",
+          hint: "Доля доступа ГП на визит минус начисление тренеру на посетителя (не маржа абонемента)",
           unavailable: marginPv == null,
           skipCompare: true,
         }),
@@ -757,12 +760,16 @@ export class MembershipEfficiencyService {
     interface ClassAgg {
       title: string;
       sessions: number;
+      /** Sessions that had at least one linked membership visit. */
+      membershipSessions: number;
+      belowSessions: number;
       attended: number;
+      membershipAttended: number;
       capacity: number;
       capacitySessions: number;
+      /** Trainer share attributed to membership visits only. */
       earnMinor: number;
       economicMinor: number;
-      below: boolean;
     }
     const byTrainer = new Map<
       string,
@@ -783,7 +790,7 @@ export class MembershipEfficiencyService {
         ? `${staffUser.lastName} ${staffUser.firstName}`.trim()
         : (s.employeeName ?? "Без тренера");
 
-      // No payroll earn (inactive / unmatched trainer): estimate from tiers.
+      // No payroll earn: estimate from club tiers (never leave 0 with revenue).
       const earnMinor =
         earn != null
           ? earn.earnMinor
@@ -793,15 +800,28 @@ export class MembershipEfficiencyService {
             );
 
       let economic = 0;
+      let attributedEarn = 0;
+      let membershipAttended = 0;
       for (const m of s.members) {
         const fromAccess = accessByClientVisit.get(
           `${m.externalId}|${s.externalId}`,
         );
-        if (fromAccess != null) economic += fromAccess;
-        else if (m.unitPriceMinor != null && m.unitPriceMinor > 0) {
-          economic += m.unitPriceMinor;
-        }
+        if (fromAccess == null) continue;
+        // Skip orphan revenue when we cannot price the trainer share.
+        if (earnMinor <= 0) continue;
+        membershipAttended++;
+        economic += fromAccess;
+        const share =
+          fromAccess -
+          membershipTrainerVisitContribution({
+            classCostMinor: fromAccess,
+            sessionEarnMinor: earnMinor,
+            attended,
+          });
+        attributedEarn += share;
       }
+      attributedEarn = Math.round(attributedEarn);
+      economic = Math.round(economic);
 
       let bucket = byTrainer.get(trainerId);
       if (!bucket) {
@@ -812,18 +832,24 @@ export class MembershipEfficiencyService {
       const agg = bucket.classes.get(classKey) ?? {
         title: classKey,
         sessions: 0,
+        membershipSessions: 0,
+        belowSessions: 0,
         attended: 0,
+        membershipAttended: 0,
         capacity: 0,
         capacitySessions: 0,
         earnMinor: 0,
         economicMinor: 0,
-        below: false,
       };
       agg.sessions += 1;
       agg.attended += attended;
-      agg.earnMinor += earnMinor;
-      agg.economicMinor += economic;
-      if (economic < earnMinor) agg.below = true;
+      if (membershipAttended > 0) {
+        agg.membershipSessions += 1;
+        agg.membershipAttended += membershipAttended;
+        agg.earnMinor += attributedEarn;
+        agg.economicMinor += economic;
+        if (economic < attributedEarn) agg.belowSessions += 1;
+      }
       if (s.capacity != null && s.capacity > 0) {
         agg.capacity += s.capacity;
         agg.capacitySessions += 1;
@@ -836,9 +862,13 @@ export class MembershipEfficiencyService {
         const classes = [...t.classes.values()].map((c) => {
           const margin = c.economicMinor - c.earnMinor;
           const econPerPerson =
-            c.attended > 0 ? c.economicMinor / c.attended : 0;
-          const avgEarnPerSession =
-            c.sessions > 0 ? c.earnMinor / c.sessions : 0;
+            c.membershipAttended > 0
+              ? c.economicMinor / c.membershipAttended
+              : 0;
+          const avgEarnPerMembershipVisit =
+            c.membershipAttended > 0
+              ? c.earnMinor / c.membershipAttended
+              : 0;
           return {
             title: c.title,
             sessions: c.sessions,
@@ -849,20 +879,37 @@ export class MembershipEfficiencyService {
             economicRevenueMinor: c.economicMinor,
             marginMinor: margin,
             marginPerPersonMinor:
-              c.attended > 0 ? Math.round(margin / c.attended) : null,
-            belowBreakeven: c.below,
+              c.membershipAttended > 0
+                ? Math.round(margin / c.membershipAttended)
+                : null,
+            belowBreakeven: c.belowSessions > 0,
             minPeopleForBreakeven:
               econPerPerson > 0
-                ? Math.max(1, Math.ceil(avgEarnPerSession / econPerPerson))
+                ? Math.max(
+                    1,
+                    Math.ceil(
+                      (avgEarnPerMembershipVisit * c.membershipAttended) /
+                        Math.max(1, c.membershipSessions) /
+                        econPerPerson,
+                    ),
+                  )
                 : null,
           };
         });
         const sessionsN = sum(classes.map((c) => c.sessions));
         const attendedN = sum([...t.classes.values()].map((c) => c.attended));
+        const membershipAttendedN = sum(
+          [...t.classes.values()].map((c) => c.membershipAttended),
+        );
+        const membershipSessionsN = sum(
+          [...t.classes.values()].map((c) => c.membershipSessions),
+        );
+        const belowSessionsN = sum(
+          [...t.classes.values()].map((c) => c.belowSessions),
+        );
         const earn = sum(classes.map((c) => c.earnMinor));
         const economic = sum(classes.map((c) => c.economicRevenueMinor));
         const margin = economic - earn;
-        const belowN = classes.filter((c) => c.belowBreakeven).length;
         const fillVals = classes
           .map((c) => c.avgFillPct)
           .filter((x): x is number => x != null);
@@ -876,12 +923,22 @@ export class MembershipEfficiencyService {
           economicRevenueMinor: economic,
           marginMinor: margin,
           marginPerPersonMinor:
-            attendedN > 0 ? Math.round(margin / attendedN) : null,
+            membershipAttendedN > 0
+              ? Math.round(margin / membershipAttendedN)
+              : null,
           belowBreakevenShare:
-            classes.length > 0 ? round1((belowN / classes.length) * 100) : null,
+            membershipSessionsN > 0
+              ? round1((belowSessionsN / membershipSessionsN) * 100)
+              : null,
           classes: classes.sort((a, b) => a.marginMinor - b.marginMinor),
         };
       })
+      .filter(
+        (t) =>
+          t.economicRevenueMinor > 0 ||
+          t.earnMinor > 0 ||
+          t.sessions > 0,
+      )
       .sort((a, b) => a.marginMinor - b.marginMinor);
 
     return {
@@ -1088,6 +1145,7 @@ export class MembershipEfficiencyService {
       "Скидка %",
       "Со скидкой %",
       "ГП/мес",
+      "ЗП ГП",
       "Тренер/визит",
       "Маржа",
       "Маржа %",
@@ -1106,6 +1164,7 @@ export class MembershipEfficiencyService {
         p.avgDiscountPct,
         p.soldWithDiscountShare,
         p.avgGpPerMonth,
+        money(p.avgTrainerCostOnGpMinor),
         money(p.avgTrainerPerVisitMinor),
         money(p.marginMinor),
         p.marginPct,
@@ -2655,6 +2714,10 @@ export class MembershipEfficiencyService {
     }
 
     const marginMinor = Math.round(s.avgPaid - s.cost.totalMinor);
+    const withGp = list.filter((x) => x.gpVisits > 0);
+    const avgTrainerCostOnGpMinor = withGp.length
+      ? Math.round(avg(withGp.map((x) => x.trainerCostMinor)))
+      : null;
     return {
       productExternalId: productKey,
       name,
@@ -2678,6 +2741,7 @@ export class MembershipEfficiencyService {
       burnedMinor: s.burnedMinor,
       avgTrainerPerVisitMinor: s.avgTrainerPerVisit,
       avgTrainerCostMinor: Math.round(s.avgTrainerCost),
+      avgTrainerCostOnGpMinor,
       cost: s.cost,
       marginMinor,
       marginPct: s.marginPct,
@@ -3732,7 +3796,7 @@ function dataQualityWarning(
   const parts: string[] = [];
   if (dq.packageDocCoverage < 0.8) {
     parts.push(
-      `packageDocId у ${Math.round(dq.packageDocCoverage * 100)}% посещений ГП`,
+      `документ абонемента есть у ${Math.round(dq.packageDocCoverage * 100)}% посещений ГП`,
     );
   }
   if (dq.visitLinkCoverage < 0.5) {
@@ -3742,7 +3806,7 @@ function dataQualityWarning(
   }
   if (dq.gpTrainerRateCoverage < 0.8) {
     parts.push(
-      `оплата тренера из ЗП для ${Math.round(dq.gpTrainerRateCoverage * 100)}% визитов ГП (остальное — оценка по сетке)`,
+      `ставка тренера из ЗП для ${Math.round(dq.gpTrainerRateCoverage * 100)}% визитов ГП (остальное — оценка по сетке)`,
     );
   }
   if (dq.discountMatchCoverage < 0.8) {

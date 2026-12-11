@@ -6,6 +6,7 @@ import { Badge } from './fields';
 import { STATUS_DOT, money, moneyOrDash, pct } from './format';
 
 const NO_GROUP = 'Без группы';
+const COL_COUNT = 12;
 
 /** Horizontal scale: retail | avg paid | breakeven. */
 export function PriceScaleBar({
@@ -87,15 +88,26 @@ export function CatalogTab({
   const [onlyWithDiscount, setOnlyWithDiscount] = useState(false);
   const [lossMaking, setLossMaking] = useState(false);
   const [incomplete, setIncomplete] = useState(false);
+  const [showUnsold, setShowUnsold] = useState(false);
+
+  const unsoldCount = useMemo(
+    () => products.filter((p) => p.soldCount === 0).length,
+    [products],
+  );
+  const soldCount = products.length - unsoldCount;
 
   const groups = useMemo(() => {
     const set = new Set<string>();
-    for (const p of products) set.add(p.groupLabel?.trim() || NO_GROUP);
+    for (const p of products) {
+      if (!showUnsold && p.soldCount === 0) continue;
+      set.add(p.groupLabel?.trim() || NO_GROUP);
+    }
     return [...set].sort((a, b) => a.localeCompare(b, 'ru'));
-  }, [products]);
+  }, [products, showUnsold]);
 
   const grouped = useMemo(() => {
     const filtered = products.filter((p) => {
+      if (!showUnsold && p.soldCount === 0) return false;
       const g = p.groupLabel?.trim() || NO_GROUP;
       if (group !== 'ALL' && g !== group) return false;
       if (
@@ -121,7 +133,7 @@ export function CatalogTab({
         ([g, rows]) =>
           [g, [...rows].sort((a, b) => b.soldCount - a.soldCount)] as const,
       );
-  }, [products, group, onlyWithDiscount, lossMaking, incomplete]);
+  }, [products, group, onlyWithDiscount, lossMaking, incomplete, showUnsold]);
 
   const total = grouped.reduce((s, [, rows]) => s + rows.length, 0);
 
@@ -158,13 +170,24 @@ export function CatalogTab({
           onClick={() => setIncomplete((v) => !v)}
           label="Состав не заполнен"
         />
+        <FilterChip
+          active={showUnsold}
+          onClick={() => setShowUnsold((v) => !v)}
+          label="Без продаж"
+        />
         <span className="ml-auto text-xs text-slate-500">
-          Карточек: {total} из {products.length}
+          Продавались: {soldCount}
+          {unsoldCount > 0 && !showUnsold
+            ? ` · скрыто ${unsoldCount} без продаж`
+            : ''}
+          {showUnsold || total !== soldCount
+            ? ` · показано ${total}`
+            : ''}
         </span>
       </div>
 
       <div className="card overflow-x-auto">
-        <table className="w-full min-w-[1000px] text-left text-sm">
+        <table className="w-full min-w-[1080px] text-left text-sm">
           <thead className="text-xs text-slate-500">
             <tr>
               <th className="py-1 pr-2">Абонемент</th>
@@ -175,6 +198,12 @@ export function CatalogTab({
               <th className="py-1 pr-2">BE цена</th>
               <th className="py-1 pr-2">Шкала цены</th>
               <th className="py-1 pr-2">ГП/мес</th>
+              <th
+                className="py-1 pr-2"
+                title="Среднее начисление тренерам ГП на один абонемент, по которому были занятия"
+              >
+                ЗП ГП
+              </th>
               <th className="py-1 pr-2">Макс ГП/мес</th>
               <th className="py-1 pr-2">Маржа</th>
               <th className="py-1">Маржа %</th>
@@ -185,7 +214,7 @@ export function CatalogTab({
               <Fragment key={g}>
                 <tr className="bg-slate-900/60">
                   <td
-                    colSpan={11}
+                    colSpan={COL_COUNT}
                     className="py-1.5 pl-1 text-xs font-medium uppercase tracking-wide text-slate-400"
                   >
                     {g} · {rows.length}
@@ -228,6 +257,9 @@ export function CatalogTab({
                       />
                     </td>
                     <td className="py-1.5 pr-2">{p.avgGpPerMonth}</td>
+                    <td className="py-1.5 pr-2">
+                      {moneyOrDash(p.avgTrainerCostOnGpMinor, currency)}
+                    </td>
                     <td className="py-1.5 pr-2">{p.maxGpVisitsPerMonth ?? '—'}</td>
                     <td
                       className={`py-1.5 pr-2 ${

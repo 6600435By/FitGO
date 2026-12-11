@@ -443,6 +443,7 @@ export function ProductDrawer({
               <ServicePromiseBlock
                 rows={detail.servicePromise}
                 currency={currency}
+                basis={basis}
               />
             </Section>
 

@@ -364,6 +364,22 @@ export function trainerPerVisit(
 }
 
 /**
+ * One membership client's GP visit contribution vs trainer share of the session.
+ * classCostMinor = membership GP access share / that membership's GP visits.
+ * Trainer share = sessionEarn / attended (same for every person in the room).
+ * Positive → membership covers the trainer; negative → loss on that visit.
+ */
+export function membershipTrainerVisitContribution(input: {
+  classCostMinor: number;
+  sessionEarnMinor: number;
+  attended: number;
+}): number {
+  if (input.attended <= 0) return input.classCostMinor;
+  const share = input.sessionEarnMinor / input.attended;
+  return input.classCostMinor - share;
+}
+
+/**
  * Legacy: visits after which cumulative trainer cost exceeds GP access share.
  */
 export function breakevenVisits(
@@ -723,6 +739,7 @@ export function buildMembershipInsights(input: {
     name: string;
     soldCount: number;
     marginPct: number | null;
+    marginMinor?: number;
     breakevenPriceMinor: number | null;
     avgPaidMinor: number;
     compositionComplete: boolean;
@@ -738,8 +755,14 @@ export function buildMembershipInsights(input: {
   }>;
   lowFillClassTitles: string[];
   dataQualityWarning: string | null;
+  /** Currency code for money in insight bodies (default BYN). */
+  currency?: string;
 }): AnalyticInsight[] {
   const out: AnalyticInsight[] = [];
+  const currency = input.currency ?? 'BYN';
+  const moneyMajor = (minor: number) =>
+    `${(minor / 100).toLocaleString('ru-RU', { maximumFractionDigits: 0 })}\u00a0${currency}`;
+
   if (input.dataQualityWarning) {
     out.push({
       severity: 'warning',
@@ -753,7 +776,7 @@ export function buildMembershipInsights(input: {
       out.push({
         severity: 'warning',
         title: `${f.label}: низкая активность`,
-        body: `${Math.round(f.underOrSleepingShare * 100)}% клиентов ходят реже нормы — риск непродления.`,
+        body: `N=${f.count}, ${Math.round(f.underOrSleepingShare * 100)}% клиентов ходят реже нормы — риск непродления.`,
         action: 'Открыть сегмент «Недогруз» / «Спящие»',
       });
     }
@@ -764,53 +787,78 @@ export function buildMembershipInsights(input: {
       out.push({
         severity: 'info',
         title: `${f.label}: сгорает лицевой счёт`,
-        body: `Сгорает ${Math.round(f.personalAccountBurnPct * 100)}% ЛС. Для клуба это доход, для клиента — сигнал снизить ЛС в цене или продвигать бар.`,
+        body: `N=${f.count}, сгорает ${Math.round(f.personalAccountBurnPct * 100)}% ЛС. Для клуба это доход, для клиента — сигнал снизить ЛС в цене или продвигать бар.`,
       });
     }
     if (f.marginPct != null && f.marginPct < 20) {
       out.push({
         severity: 'critical',
         title: `${f.label}: низкая маржа`,
-        body: `Маржа ${Math.round(f.marginPct)}% после затрат на тренеров и услуги. Пересмотрите цену или квоты.`,
+        body: `N=${f.count}, маржа ${Math.round(f.marginPct)}% после затрат на тренеров и услуги. Пересмотрите цену или квоты.`,
       });
     }
   }
-  for (const p of input.products ?? []) {
-    if (!p.compositionComplete && p.soldCount > 0) {
-      out.push({
-        severity: 'warning',
-        title: `${p.name}: состав не заполнен`,
-        body: 'Заполните квоты в настройках — без состава маржа оценочная.',
-        action: 'Открыть карточку абонемента',
-      });
-    }
-    if (
-      p.breakevenPriceMinor != null &&
-      p.avgPaidMinor > 0 &&
-      p.avgPaidMinor < p.breakevenPriceMinor
-    ) {
-      out.push({
-        severity: 'critical',
-        title: `${p.name}: цена ниже безубыточной`,
-        body: `Средняя продажа ниже минимальной цены. Убыточно при текущем использовании.`,
-        action: 'Открыть карточку абонемента',
-      });
-    }
-    if (p.ptUsePct != null && p.ptUsePct < 30 && p.soldCount >= 3) {
-      out.push({
-        severity: 'info',
-        title: `${p.name}: подарочная ПТ почти не используется`,
-        body: `Использование ПТ ${Math.round(p.ptUsePct)}%. Можно убрать из состава или усилить конверсию.`,
-      });
-    }
-    if (p.soldCount === 0) {
-      out.push({
-        severity: 'info',
-        title: `${p.name}: нет продаж за период`,
-        body: 'Абонемент в каталоге, но не продавался.',
-      });
-    }
+
+  const products = input.products ?? [];
+  const incomplete = products.filter(
+    (p) => !p.compositionComplete && p.soldCount > 0,
+  );
+  if (incomplete.length) {
+    out.push({
+      severity: 'warning',
+      title: 'Состав не заполнен',
+      body: `${incomplete.length} проданных карточек без полного состава — маржа по ним оценочная. Заполните квоты в настройках.`,
+      action: 'Открыть каталог / настройки',
+    });
   }
+
+  const belowBe = products
+    .filter(
+      (p) =>
+        p.compositionComplete &&
+        p.soldCount >= 3 &&
+        p.breakevenPriceMinor != null &&
+        p.avgPaidMinor > 0 &&
+        p.avgPaidMinor < p.breakevenPriceMinor,
+    )
+    .sort(
+      (a, b) =>
+        (a.marginMinor ?? 0) * a.soldCount - (b.marginMinor ?? 0) * b.soldCount,
+    );
+  if (belowBe.length) {
+    const totalMargin = belowBe.reduce(
+      (s, p) => s + (p.marginMinor ?? 0) * p.soldCount,
+      0,
+    );
+    const top = belowBe
+      .slice(0, 3)
+      .map(
+        (p) =>
+          `${p.name} (оплата ${moneyMajor(p.avgPaidMinor)}, BE ${moneyMajor(p.breakevenPriceMinor!)})`,
+      )
+      .join('; ');
+    out.push({
+      severity: 'critical',
+      title: 'Цена ниже безубыточной',
+      body: `${belowBe.length} карточек (продаж ≥ 3, состав заполнен), суммарная маржа ${moneyMajor(totalMargin)}. Крупнейшие: ${top}.`,
+      action: 'Открыть карточку абонемента',
+    });
+  }
+
+  const lowPt = products.filter(
+    (p) => p.ptUsePct != null && p.ptUsePct < 30 && p.soldCount >= 3,
+  );
+  if (lowPt.length) {
+    const avgPt = Math.round(
+      lowPt.reduce((s, p) => s + (p.ptUsePct ?? 0), 0) / lowPt.length,
+    );
+    out.push({
+      severity: 'info',
+      title: 'Подарочная ПТ почти не используется',
+      body: `${lowPt.length} карточек со средним использованием ПТ ${avgPt}%. Можно убрать из состава или усилить конверсию.`,
+    });
+  }
+
   for (const d of input.discounts ?? []) {
     if (
       d.salesCount >= 3 &&

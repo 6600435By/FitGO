@@ -944,7 +944,13 @@ export interface MembershipProductCatalogRow {
   personalAccountUsePct: number | null;
   burnedMinor: number;
   avgTrainerPerVisitMinor: number | null;
+  /** Mean trainer accrual per sold membership (all sales, incl. zero GP). */
   avgTrainerCostMinor: number;
+  /**
+   * Mean trainer GP accrual per membership that had GP visits.
+   * Null when no sold memberships with gpVisits > 0.
+   */
+  avgTrainerCostOnGpMinor: number | null;
   cost: MembershipCostBreakdown;
   marginMinor: number;
   marginPct: number | null;

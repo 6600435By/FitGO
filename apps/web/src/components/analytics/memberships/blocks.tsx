@@ -1,6 +1,7 @@
 'use client';
 
 import type {
+  MembershipEfficiencyBasis,
   MembershipServicePromiseRow,
   MembershipVisitBucket,
   MembershipWaterfallStep,
@@ -52,13 +53,25 @@ export function WaterfallBlock({
   );
 }
 
+const ACCESS_KEYS = new Set(['gp', 'gym']);
+const QTY_KEYS = new Set(['pt', 'massage', 'bodyComposition', 'solarium']);
+
+function serviceLabel(row: MembershipServicePromiseRow): string {
+  if (row.key === 'gp') return 'ГП (доля цены)';
+  if (row.key === 'gym') return 'Зал (доля цены)';
+  return row.label;
+}
+
 export function ServicePromiseBlock({
   rows,
   currency,
+  basis = 'ended',
 }: {
   rows: MembershipServicePromiseRow[];
   currency: string;
+  basis?: MembershipEfficiencyBasis;
 }) {
+  const showBurnedMoney = basis === 'ended';
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
@@ -71,14 +84,74 @@ export function ServicePromiseBlock({
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => (
-            <tr key={r.key} className="border-t border-slate-800">
-              <td className="py-1.5 pr-2">{r.label}</td>
-              <td className="py-1.5 pr-2">{money(r.promisedMinor, currency)}</td>
-              <td className="py-1.5 pr-2">{money(r.usedMinor, currency)}</td>
-              <td className="py-1.5">{money(r.burnedMinor, currency)}</td>
-            </tr>
-          ))}
+          {rows.map((r) => {
+            const isAccess = ACCESS_KEYS.has(r.key);
+            const isQty = QTY_KEYS.has(r.key);
+            const promisedQty = r.promisedQty;
+            const usedQty = r.usedQty;
+            const burnedQty = r.burnedQty;
+            return (
+              <tr key={r.key} className="border-t border-slate-800">
+                <td className="py-1.5 pr-2">{serviceLabel(r)}</td>
+                <td className="py-1.5 pr-2">
+                  {isAccess && usedQty != null ? (
+                    <span>
+                      {money(r.promisedMinor, currency)}
+                      <span className="ml-1 text-[10px] text-slate-500">
+                        · {usedQty} визит.
+                      </span>
+                    </span>
+                  ) : isQty && promisedQty != null ? (
+                    <span>
+                      {promisedQty}
+                      <span className="ml-1 text-[10px] text-slate-500">
+                        · {money(r.promisedMinor, currency)}
+                      </span>
+                    </span>
+                  ) : (
+                    money(r.promisedMinor, currency)
+                  )}
+                </td>
+                <td className="py-1.5 pr-2">
+                  {isQty && promisedQty != null && usedQty != null ? (
+                    <span>
+                      {usedQty} из {promisedQty}
+                      <span className="ml-1 text-[10px] text-slate-500">
+                        · {money(r.usedMinor, currency)}
+                      </span>
+                    </span>
+                  ) : isAccess && usedQty != null ? (
+                    <span>
+                      {money(r.usedMinor, currency)}
+                      <span className="ml-1 text-[10px] text-slate-500">
+                        · {usedQty} визит.
+                      </span>
+                    </span>
+                  ) : (
+                    money(r.usedMinor, currency)
+                  )}
+                </td>
+                <td className="py-1.5">
+                  {!showBurnedMoney && !isAccess ? (
+                    <span className="text-slate-500">ещё не списано</span>
+                  ) : isAccess ? (
+                    <span className="text-slate-500" title="Доля цены, не квота">
+                      —
+                    </span>
+                  ) : isQty && burnedQty != null ? (
+                    <span>
+                      {burnedQty}
+                      <span className="ml-1 text-[10px] text-slate-500">
+                        · {money(r.burnedMinor, currency)}
+                      </span>
+                    </span>
+                  ) : (
+                    money(r.burnedMinor, currency)
+                  )}
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
