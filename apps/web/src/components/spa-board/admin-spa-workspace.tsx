@@ -130,6 +130,7 @@ function AdminSpaWorkspaceInner() {
     specialistId?: string;
     startAt?: string;
     endAt?: string;
+    clickAt?: string;
     title?: string;
     allowNew?: boolean;
   } | null>(null);
@@ -1131,16 +1132,17 @@ function AdminSpaWorkspaceInner() {
                 }}
                 filterSpecialistId={weekFilterSpecialistId}
                 onFilterSpecialistChange={setWeekFilterSpecialistId}
-                onEmptySlotClick={({ specialistId, startAt, endAt }) => {
-                  const iso = startAt.toISOString();
+                onEmptySlotClick={({ specialistId, startAt, endAt, clickAt }) => {
+                  const seed = clickAt ?? startAt;
                   setAssignDefaults({
                     specialistId,
-                    startAt: toDatetimeLocalValue(startAt),
+                    startAt: toDatetimeLocalValue(seed),
                   });
                   setWaitlistPick({
                     specialistId,
-                    startAt: iso,
+                    startAt: startAt.toISOString(),
                     endAt: endAt?.toISOString(),
+                    clickAt: clickAt?.toISOString(),
                     title: 'Свободный слот',
                     allowNew: true,
                   });
@@ -1157,16 +1159,17 @@ function AdminSpaWorkspaceInner() {
                 day={day}
                 onDayChange={setDay}
                 focusSpecialistId={focusSpecialistId || undefined}
-                onEmptySlotClick={({ specialistId, startAt, endAt }) => {
-                  const iso = startAt.toISOString();
+                onEmptySlotClick={({ specialistId, startAt, endAt, clickAt }) => {
+                  const seed = clickAt ?? startAt;
                   setAssignDefaults({
                     specialistId,
-                    startAt: toDatetimeLocalValue(startAt),
+                    startAt: toDatetimeLocalValue(seed),
                   });
                   setWaitlistPick({
                     specialistId,
-                    startAt: iso,
+                    startAt: startAt.toISOString(),
                     endAt: endAt?.toISOString(),
+                    clickAt: clickAt?.toISOString(),
                     title: 'Свободный слот',
                     allowNew: true,
                   });
@@ -1267,6 +1270,7 @@ function AdminSpaWorkspaceInner() {
             specialistId={waitlistPick?.specialistId}
             slotStartAt={waitlistPick?.startAt}
             slotEndAt={waitlistPick?.endAt}
+            clickAt={waitlistPick?.clickAt}
             showSpecialist
             busy={busy}
             onClose={() => setWaitlistPick(null)}
@@ -1283,13 +1287,9 @@ function AdminSpaWorkspaceInner() {
             }
             onBlockSlot={
               waitlistPick?.startAt && waitlistPick.specialistId
-                ? async () => {
+                ? async (payload) => {
                     const token = getToken();
-                    if (
-                      !token ||
-                      !waitlistPick.startAt ||
-                      !waitlistPick.specialistId
-                    ) {
+                    if (!token || !waitlistPick.specialistId) {
                       return;
                     }
                     setBusy(true);
@@ -1297,8 +1297,9 @@ function AdminSpaWorkspaceInner() {
                     try {
                       await api.adminBlockSpaSlot(token, {
                         specialistId: waitlistPick.specialistId,
-                        startAt: waitlistPick.startAt,
-                        endAt: waitlistPick.endAt,
+                        startAt: payload.startAt,
+                        endAt: payload.endAt,
+                        note: payload.note,
                       });
                       setWaitlistPick(null);
                       setMessage('Время закрыто для записи');

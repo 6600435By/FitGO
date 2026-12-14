@@ -4,6 +4,7 @@ import type { SpaBoardBooking, SpaService } from '@fitgo/shared-types';
 import {
   SPA_OVERLAP_ALLOW_MIN,
   checkSpaPlacement,
+  isSpaTimeBlock,
 } from '@fitgo/shared-types';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -212,6 +213,75 @@ export function SpaBookingEditDialog({
   }, [booking, pathname]);
 
   if (!open || !booking) return null;
+
+  if (isSpaTimeBlock(booking)) {
+    const startLabel = new Date(booking.startAt).toLocaleString('ru-RU', {
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const endLabel = new Date(booking.endAt).toLocaleString('ru-RU', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const reopen = async () => {
+      if (!window.confirm('Открыть это время для записи клиентов?')) return;
+      setError('');
+      try {
+        await onCancel();
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : 'Не удалось открыть время',
+        );
+      }
+    };
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
+        role="dialog"
+        aria-modal="true"
+      >
+        <div className="card max-h-[min(92dvh,100%)] w-full max-w-md space-y-3 overflow-y-auto overscroll-contain rounded-b-none sm:rounded-2xl">
+          <div className="flex items-center justify-between">
+            <h3 className="font-medium">Закрытое время</h3>
+            <button
+              type="button"
+              className="btn-secondary text-xs"
+              onClick={onClose}
+            >
+              Закрыть
+            </button>
+          </div>
+          <p className="text-sm text-slate-300">
+            {startLabel}–{endLabel}
+          </p>
+          {booking.visitNote ? (
+            <p className="rounded-xl border border-white/10 bg-slate-900/40 px-3 py-2 text-sm text-slate-300">
+              {booking.visitNote}
+            </p>
+          ) : (
+            <p className="text-xs text-slate-500">Блок без заметки</p>
+          )}
+          {error ? (
+            <p className="rounded-xl bg-rose-500/10 px-3 py-2 text-sm text-rose-300">
+              {error}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            className="btn-primary w-full"
+            disabled={busy}
+            onClick={() => {
+              void reopen();
+            }}
+          >
+            Открыть время
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const selected = bookable.find((s) => s.id === form.serviceId);
   const { datePart, timePart } = splitDatetimeLocal(form.startAt);

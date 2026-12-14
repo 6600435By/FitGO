@@ -12,6 +12,7 @@ import {
   SPA_OVERLAP_ALLOW_MIN,
   checkSpaPlacement,
   computeSpaFreeWindows,
+  findSpaFreeWindowAt,
   isSpaTimeBlock,
   packSpaBookingLanes,
 } from '@fitgo/shared-types';
@@ -235,9 +236,12 @@ export function SpaBoard({
   onDayChange: (d: Date) => void;
   onEmptySlotClick?: (args: {
     specialistId: string;
+    /** Free-window start (or snapped click when no window). */
     startAt: Date;
-    /** End of free gap when clicking a «свободно» strip. */
+    /** Free-window end when known. */
     endAt?: Date;
+    /** Exact click instant inside the free window (seeds «закрыть время»). */
+    clickAt?: Date;
   }) => void;
   onBookingDoubleClick?: (booking: SpaBoardBooking) => void;
   onBookingMove?: (args: {
@@ -804,10 +808,40 @@ export function SpaBoard({
           ).getBoundingClientRect();
           const y = e.clientY - rect.top;
           const minsFromView = Math.floor(y / PX_PER_MIN);
-          const mins = viewStartMin + minsFromView;
+          const mins =
+            Math.floor((viewStartMin + minsFromView) / GRID_STEP_MIN) *
+            GRID_STEP_MIN;
           if (mins < viewStartMin || mins >= viewEndMin) return;
+          const clickAt = new Date(
+            dayStart.getTime() + (DAY_START_HOUR * 60 + mins) * 60_000,
+          );
+          const workBands = bands.map((h) => ({
+            startMs: new Date(h.startAt).getTime(),
+            endMs: new Date(h.endAt).getTime(),
+          }));
+          const bookingIntervals = items
+            .filter((b) => !b.busy)
+            .map((b) => ({
+              startMs: new Date(b.startAt).getTime(),
+              endMs: new Date(b.endAt).getTime(),
+            }));
+          const freeWindows = computeSpaFreeWindows(
+            workBands,
+            bookingIntervals,
+            SPA_FREE_GAP_MIN,
+          );
+          const hit = findSpaFreeWindowAt(freeWindows, clickAt.getTime());
+          if (hit) {
+            onEmptySlotClick({
+              specialistId: staff.id,
+              startAt: new Date(hit.startMs),
+              endAt: new Date(hit.endMs),
+              clickAt,
+            });
+            return;
+          }
           const startAt = resolveEmptySlotStartAt(mins, items, dayStart);
-          onEmptySlotClick({ specialistId: staff.id, startAt });
+          onEmptySlotClick({ specialistId: staff.id, startAt, clickAt });
         }}
       >
         {hourMarks.map((m) => (
@@ -881,10 +915,28 @@ export function SpaBoard({
                 onClick={(e) => {
                   e.stopPropagation();
                   if (!own || !onEmptySlotClick) return;
+                  const rect = (
+                    e.currentTarget as HTMLButtonElement
+                  ).getBoundingClientRect();
+                  const y = Math.max(0, e.clientY - rect.top);
+                  const clickMins = Math.floor(
+                    clippedTop + y / PX_PER_MIN,
+                  );
+                  const snapped =
+                    Math.floor(clickMins / GRID_STEP_MIN) * GRID_STEP_MIN;
+                  const clickAt = new Date(
+                    dayStart.getTime() +
+                      (DAY_START_HOUR * 60 + snapped) * 60_000,
+                  );
+                  const clickMs = Math.min(
+                    Math.max(clickAt.getTime(), w.startMs),
+                    w.endMs - 1,
+                  );
                   onEmptySlotClick({
                     specialistId: staff.id,
                     startAt,
                     endAt: new Date(w.endMs),
+                    clickAt: new Date(clickMs),
                   });
                 }}
               >

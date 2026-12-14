@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   computeSpaFreeWindows,
+  defaultSpaTimeBlockRange,
+  findSpaFreeWindowAt,
   isSpaStaffTimeBlock,
   isSpaTimeBlock,
   listRoundSpaClientSlots,
@@ -219,6 +221,75 @@ describe('SPA_BOOKING_EXCLUDE_TIME_BLOCK', () => {
       'OR' in SPA_BOOKING_EXCLUDE_TIME_BLOCK ||
         'AND' in SPA_BOOKING_EXCLUDE_TIME_BLOCK,
       false,
+    );
+  });
+});
+
+describe('defaultSpaTimeBlockRange', () => {
+  it('closes a short gap (≤2h) in full', () => {
+    const window = {
+      startMs: minsk('2026-11-11T11:00:00'),
+      endMs: minsk('2026-11-11T12:30:00'),
+    };
+    assert.deepEqual(defaultSpaTimeBlockRange(window), window);
+    assert.deepEqual(
+      defaultSpaTimeBlockRange(window, minsk('2026-11-11T11:15:00')),
+      window,
+    );
+  });
+
+  it('on a long empty shift defaults to 60 min from snapped click', () => {
+    const window = {
+      startMs: minsk('2026-11-11T10:00:00'),
+      endMs: minsk('2026-11-11T18:00:00'),
+    };
+    assert.deepEqual(
+      defaultSpaTimeBlockRange(window, minsk('2026-11-11T14:07:00')),
+      {
+        startMs: minsk('2026-11-11T14:00:00'),
+        endMs: minsk('2026-11-11T15:00:00'),
+      },
+    );
+  });
+
+  it('caps default end at window end near shift close', () => {
+    const window = {
+      startMs: minsk('2026-11-11T10:00:00'),
+      endMs: minsk('2026-11-11T18:00:00'),
+    };
+    assert.deepEqual(
+      defaultSpaTimeBlockRange(window, minsk('2026-11-11T17:30:00')),
+      {
+        startMs: minsk('2026-11-11T17:00:00'),
+        endMs: minsk('2026-11-11T18:00:00'),
+      },
+    );
+  });
+
+  it('findSpaFreeWindowAt returns the containing gap', () => {
+    const windows = computeSpaFreeWindows(
+      [
+        {
+          startMs: minsk('2026-11-11T10:00:00'),
+          endMs: minsk('2026-11-11T18:00:00'),
+        },
+      ],
+      [
+        {
+          startMs: minsk('2026-11-11T12:00:00'),
+          endMs: minsk('2026-11-11T13:00:00'),
+        },
+      ],
+    );
+    const hit = findSpaFreeWindowAt(
+      windows,
+      minsk('2026-11-11T14:00:00'),
+    );
+    assert.equal(hit?.startMs, minsk('2026-11-11T13:00:00'));
+    assert.equal(hit?.endMs, minsk('2026-11-11T18:00:00'));
+    assert.equal(
+      findSpaFreeWindowAt(windows, minsk('2026-11-11T12:30:00')),
+      null,
     );
   });
 });

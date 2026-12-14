@@ -4,6 +4,18 @@ export const SPA_OVERLAP_ALLOW_MIN = 15;
 /** Gaps shorter than this are not shown as free-time strips. */
 export const SPA_FREE_GAP_MIN = 15;
 
+/** Staff block time picker snaps to this grid (minutes). */
+export const SPA_BLOCK_STEP_MIN = 15;
+
+/**
+ * Free windows shorter than or equal to this are closed in full by default
+ * (typical gap between two client bookings). Longer windows get a 60‑min slice.
+ */
+export const SPA_BLOCK_FULL_WINDOW_MAX_MIN = 120;
+
+/** Default closed duration when the free window is longer than {@link SPA_BLOCK_FULL_WINDOW_MAX_MIN}. */
+export const SPA_BLOCK_DEFAULT_DURATION_MIN = 60;
+
 /** Staff «закрыть запись» placeholder occupying a free gap. */
 export const SPA_TIME_BLOCK_GUEST_NAME = 'Закрыто';
 export const SPA_TIME_BLOCK_ALIAS = '__TIME_BLOCK__';
@@ -144,6 +156,81 @@ export function computeSpaFreeWindows(
   }
 
   return windows;
+}
+
+/**
+ * Free window that contains `atMs` (half-open [start, end)), or null.
+ */
+export function findSpaFreeWindowAt(
+  windows: SpaFreeWindow[],
+  atMs: number,
+): SpaFreeWindow | null {
+  for (const w of windows) {
+    if (atMs >= w.startMs && atMs < w.endMs) return w;
+  }
+  return null;
+}
+
+function snapMsDown(ms: number, stepMin: number): number {
+  const stepMs = stepMin * 60_000;
+  return Math.floor(ms / stepMs) * stepMs;
+}
+
+/**
+ * Default start/end for «закрыть время» inside a free window.
+ * Short windows (≤ {@link SPA_BLOCK_FULL_WINDOW_MAX_MIN}): whole gap.
+ * Longer: snap click (or window start) to the grid, then +60 min (capped by window end).
+ */
+export function defaultSpaTimeBlockRange(
+  window: SpaIntervalMs,
+  clickMs?: number,
+  opts?: {
+    stepMin?: number;
+    fullWindowMaxMin?: number;
+    defaultDurationMin?: number;
+  },
+): SpaIntervalMs {
+  const stepMin = opts?.stepMin ?? SPA_BLOCK_STEP_MIN;
+  const fullMax = opts?.fullWindowMaxMin ?? SPA_BLOCK_FULL_WINDOW_MAX_MIN;
+  const defaultDur =
+    opts?.defaultDurationMin ?? SPA_BLOCK_DEFAULT_DURATION_MIN;
+  const durationMin = Math.round(
+    (window.endMs - window.startMs) / 60_000,
+  );
+  if (durationMin <= fullMax) {
+    return { startMs: window.startMs, endMs: window.endMs };
+  }
+
+  const rawClick =
+    clickMs != null &&
+    clickMs >= window.startMs &&
+    clickMs < window.endMs
+      ? clickMs
+      : window.startMs;
+  let startMs = Math.max(
+    window.startMs,
+    snapMsDown(rawClick, stepMin),
+  );
+  // Keep at least one step before window end when possible.
+  const minEnd = window.startMs + stepMin * 60_000;
+  const maxStart = Math.max(
+    window.startMs,
+    window.endMs - Math.max(stepMin, defaultDur) * 60_000,
+  );
+  if (startMs > maxStart) startMs = maxStart;
+  if (startMs < window.startMs) startMs = window.startMs;
+
+  let endMs = Math.min(
+    window.endMs,
+    startMs + defaultDur * 60_000,
+  );
+  if (endMs <= startMs) {
+    endMs = Math.min(window.endMs, Math.max(minEnd, startMs + stepMin * 60_000));
+  }
+  if (endMs <= startMs) {
+    return { startMs: window.startMs, endMs: window.endMs };
+  }
+  return { startMs, endMs };
 }
 
 /** Max concurrent bookings at one instant when stacking (candidate + peers). */

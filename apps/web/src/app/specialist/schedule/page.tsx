@@ -78,6 +78,7 @@ function SpecialistScheduleInner() {
     specialistId?: string;
     startAt?: string;
     endAt?: string;
+    clickAt?: string;
     title?: string;
     allowNew?: boolean;
   } | null>(null);
@@ -564,16 +565,17 @@ function SpecialistScheduleInner() {
               setDay(d);
               changeBoardView('day');
             }}
-            onEmptySlotClick={({ specialistId, startAt, endAt }) => {
+            onEmptySlotClick={({ specialistId, startAt, endAt, clickAt }) => {
               if (me?.id && specialistId !== me.id) return;
-              const iso = startAt.toISOString();
+              const seed = clickAt ?? startAt;
               setAssignDefaults({
-                startAt: toDatetimeLocalValue(startAt),
+                startAt: toDatetimeLocalValue(seed),
               });
               setWaitlistPick({
                 specialistId,
-                startAt: iso,
+                startAt: startAt.toISOString(),
                 endAt: endAt?.toISOString(),
+                clickAt: clickAt?.toISOString(),
                 title: 'Свободный слот',
                 allowNew: true,
               });
@@ -590,16 +592,17 @@ function SpecialistScheduleInner() {
             viewerSpecialistId={me?.id}
             day={day}
             onDayChange={setDay}
-            onEmptySlotClick={({ specialistId, startAt, endAt }) => {
+            onEmptySlotClick={({ specialistId, startAt, endAt, clickAt }) => {
               if (me?.id && specialistId !== me.id) return;
-              const iso = startAt.toISOString();
+              const seed = clickAt ?? startAt;
               setAssignDefaults({
-                startAt: toDatetimeLocalValue(startAt),
+                startAt: toDatetimeLocalValue(seed),
               });
               setWaitlistPick({
                 specialistId,
-                startAt: iso,
+                startAt: startAt.toISOString(),
                 endAt: endAt?.toISOString(),
+                clickAt: clickAt?.toISOString(),
                 title: 'Свободный слот',
                 allowNew: true,
               });
@@ -735,6 +738,7 @@ function SpecialistScheduleInner() {
         specialistId={waitlistPick?.specialistId}
         slotStartAt={waitlistPick?.startAt}
         slotEndAt={waitlistPick?.endAt}
+        clickAt={waitlistPick?.clickAt}
         busy={busy}
         onClose={() => setWaitlistPick(null)}
         onBook={async (entry) => {
@@ -750,17 +754,18 @@ function SpecialistScheduleInner() {
         }
         onBlockSlot={
           waitlistPick?.startAt && waitlistPick.specialistId
-            ? async () => {
+            ? async (payload) => {
                 const token = getToken();
-                if (!token || !waitlistPick.startAt || !waitlistPick.specialistId) {
+                if (!token || !waitlistPick.specialistId) {
                   return;
                 }
                 setBusy(true);
                 setMessage('');
                 try {
                   await api.specialistBlockSpaSlot(token, {
-                    startAt: waitlistPick.startAt,
-                    endAt: waitlistPick.endAt,
+                    startAt: payload.startAt,
+                    endAt: payload.endAt,
+                    note: payload.note,
                   });
                   setWaitlistPick(null);
                   setMessage('Время закрыто для записи');
