@@ -358,6 +358,42 @@ export interface PayrollPayoutPresence {
   editors: PayrollPayoutPresenceEditor[];
 }
 
+/**
+ * One confirmed 15th settlement in the carry chain (newest first).
+ * Remainder = к выплате − (карта+касса) of that wave.
+ */
+export type PayrollCarryLinkKind = 'UNDERPAY' | 'OVERPAY' | 'CLOSED';
+
+export interface PayrollCarryChainLink {
+  periodFrom: string;
+  periodTo: string;
+  /** Snapshot «к выплате» for that wave (paid + carryOut). */
+  payableMinor: number;
+  /** Fact card + cash. */
+  paidMinor: number;
+  /** + недоплата / − переплата after that wave. */
+  carryOutMinor: number;
+  kind: PayrollCarryLinkKind;
+}
+
+/**
+ * Drill-down for «перенос» on the payout sheet.
+ * Built from PAID MONTH_SETTLEMENT rows only (no new table).
+ */
+export interface PayrollCarryBreakdown {
+  /** Carry applied on this sheet. */
+  carryInMinor: number;
+  /**
+   * Last prior PAID settlement carryOut (`null` = no prior PAID settlement).
+   * May differ from carryInMinor when a draft snapshotted an older balance.
+   */
+  priorSettlementCarryOutMinor: number | null;
+  /** True when sheet carryIn ≠ last prior PAID carryOut. */
+  snapshotMismatch: boolean;
+  /** Up to 6 prior PAID settlements, newest first. */
+  chain: PayrollCarryChainLink[];
+}
+
 export interface PayrollPayoutPreview {
   kind: PayrollPayoutKind;
   periodFrom: string;
@@ -388,6 +424,8 @@ export interface PayrollPayoutPreview {
    */
   carryInMinor: number;
   carryHint?: string;
+  /** Drill-down for carryIn (settlement only). */
+  carryBreakdown?: PayrollCarryBreakdown;
   /** totalMinor + carryIn (carry only on 15th) — к выплате. */
   payableMinor: number;
   /**
@@ -460,13 +498,17 @@ export function isPayoutOverTolerance(
 }
 
 /**
- * Carry-in for a 15th settlement when a payout row already exists for the wave.
+ * Carry-in for a 15th settlement.
  *
- * Never re-read live staff balance on amend: after confirm the balance holds
- * this wave's carryOut, and using it as carryIn double-counts («останется перенос»).
+ * Always the prior PAID settlement's carryOut (+ недоплата / − переплата).
+ * Draft/PAID snapshots and live staff balance must not override that — a
+ * draft that froze an old −123 while October closed at 0 would otherwise
+ * keep deducting forever.
  *
- * Ghost heal: snapshotted carryIn ≈ this wave's carryOut and the prior
- * settlement left no debt → treat carryIn as 0 (self-referential pollution).
+ * `null` prior = no confirmed 15th before this wave → 0 (legacy advance
+ * balance pollution is dropped by the caller before invoke).
+ *
+ * `existing` / `liveBalanceMinor` kept for call-site compatibility; unused.
  */
 export function resolveSettlementCarryInMinor(input: {
   liveBalanceMinor: number;
@@ -480,23 +522,12 @@ export function resolveSettlementCarryInMinor(input: {
    */
   priorSettlementCarryOutMinor: number | null;
 }): number {
-  const bal = Math.round(input.liveBalanceMinor);
-  const existing = input.existing;
-  if (!existing) {
-    return bal;
-  }
-  const snap = Math.round(existing.carryInMinor);
-  const carryOut = Math.round(existing.carryOutMinor);
-  const prior = input.priorSettlementCarryOutMinor;
-  const priorCleared = prior === null || prior === 0;
-  const snapMirrorsOut =
-    snap !== 0 &&
-    carryOut !== 0 &&
-    Math.abs(snap - carryOut) <= PAYOUT_OVERPAY_TOLERANCE_MINOR;
-  if (priorCleared && snapMirrorsOut) {
+  void input.liveBalanceMinor;
+  void input.existing;
+  if (input.priorSettlementCarryOutMinor === null) {
     return 0;
   }
-  return snap;
+  return Math.round(input.priorSettlementCarryOutMinor);
 }
 
 /**

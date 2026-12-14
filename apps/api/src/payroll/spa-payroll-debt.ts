@@ -5,6 +5,12 @@ import { namesMatch, serviceNamesMatch } from '../booking-control/spa-document-m
 export const PAYROLL_DEBT_HINT = 'Долг, в расчёт не входит';
 /** Manager/SA permanently removed the unit from payroll. */
 export const PAYROLL_EXCLUDED_HINT = 'Снято с ЗП';
+/**
+ * SPA visit in this period was settled later — earn belongs to the payment month.
+ * Prefix so UI / demotion can match without parsing the date suffix.
+ */
+export const PAYROLL_SPA_PAID_LATER_HINT_PREFIX =
+  'Оплачено позже, в расчёте месяца оплаты';
 
 /** Same-visit window: FitGO booking vs 1C Onex often differ by a few minutes. */
 export const SPA_VISIT_COVER_WINDOW_MS = 90 * 60 * 1000;

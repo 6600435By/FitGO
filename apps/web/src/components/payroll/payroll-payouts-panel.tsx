@@ -1,6 +1,7 @@
 'use client';
 
 import type {
+  PayrollCarryBreakdown,
   PayrollPayoutDto,
   PayrollPayoutKind,
   PayrollPayoutPresence,
@@ -32,6 +33,14 @@ function money(minor: number, currency: string) {
   return `${(minor / 100).toFixed(2)}\u00a0${currency}`;
 }
 
+function isoRangeRu(from: string, to: string): string {
+  const fmt = (iso: string) => {
+    const [y, m, d] = iso.split('-');
+    return y && m && d ? `${d}.${m}.${y}` : iso;
+  };
+  return `${fmt(from)}–${fmt(to)}`;
+}
+
 /** Gap between «к выплате» and card+cash typed for this wave. */
 function remainderHint(
   payableMinor: number,
@@ -44,6 +53,182 @@ function remainderHint(
     return `останется перенос +${(gap / 100).toFixed(2)}`;
   }
   return `переплата ${(Math.abs(gap) / 100).toFixed(2)}`;
+}
+
+function carryLinkKindRu(kind: 'UNDERPAY' | 'OVERPAY' | 'CLOSED'): string {
+  if (kind === 'UNDERPAY') return 'недоплата';
+  if (kind === 'OVERPAY') return 'переплата';
+  return 'закрыт без остатка';
+}
+
+/** Clickable «перенос / переплата» drill-down under FIO. */
+function CarryRemainderDrill({
+  row,
+  currency,
+  cardMinor,
+  cashMinor,
+  rem,
+  open,
+  onToggle,
+}: {
+  row: PayrollPayoutPreview;
+  currency: string;
+  cardMinor: number;
+  cashMinor: number;
+  rem: string | null;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const hasCarry = row.carryInMinor !== 0;
+  if (!hasCarry && !rem) return null;
+  const gap = row.payableMinor - (cardMinor + cashMinor);
+  const sourceLink = row.carryBreakdown?.chain?.[0];
+  const carrySource =
+    hasCarry && sourceLink
+      ? ` с расчёта ${isoRangeRu(sourceLink.periodFrom, sourceLink.periodTo)}`
+      : hasCarry && row.carryHint
+        ? ` ${row.carryHint}`
+        : '';
+  return (
+    <div className="mt-0.5 space-y-1">
+      <button
+        type="button"
+        className="text-left text-[10px] text-slate-500 hover:text-sky-300"
+        title="Расшифровка переноса и остатка этой выплаты"
+        aria-expanded={open}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggle();
+        }}
+      >
+        {hasCarry
+          ? `перенос ${money(row.carryInMinor, currency)}${carrySource}`
+          : null}
+        {hasCarry && rem ? ' · ' : null}
+        {rem ? <span className="text-amber-300/90">{rem}</span> : null}
+        <span className="ml-1 text-slate-600">{open ? '▾' : '▸'}</span>
+      </button>
+      {open ? (
+        <CarryRemainderPanel
+          row={row}
+          currency={currency}
+          cardMinor={cardMinor}
+          cashMinor={cashMinor}
+          gapMinor={gap}
+          breakdown={row.carryBreakdown}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function CarryRemainderPanel({
+  row,
+  currency,
+  cardMinor,
+  cashMinor,
+  gapMinor,
+  breakdown,
+}: {
+  row: PayrollPayoutPreview;
+  currency: string;
+  cardMinor: number;
+  cashMinor: number;
+  gapMinor: number;
+  breakdown?: PayrollCarryBreakdown;
+}) {
+  const waveLabel = `${isoRangeRu(row.periodFrom, row.periodTo)}`;
+  return (
+    <div className="space-y-2 rounded border border-slate-800 bg-slate-950/80 p-2 text-[10px] leading-snug text-slate-400">
+      <div>
+        <p className="font-medium uppercase tracking-wide text-slate-500">
+          Эта выплата ({waveLabel})
+        </p>
+        <ul className="mt-1 space-y-0.5 tabular-nums">
+          <li>Заработано: {money(row.earnedMinor, currency)}</li>
+          {row.kind === 'MONTH_SETTLEMENT' ? (
+            <li>
+              Аванс (факт):{' '}
+              {money(row.priorAdvancePaidMinor ?? 0, currency)}
+            </li>
+          ) : null}
+          {row.carryInMinor !== 0 ? (
+            <li>Входящий перенос: {money(row.carryInMinor, currency)}</li>
+          ) : null}
+          <li className="text-emerald-300/90">
+            К выплате: {money(row.payableMinor, currency)}
+          </li>
+          <li>
+            Карта+касса: {money(cardMinor + cashMinor, currency)} (карта{' '}
+            {money(cardMinor, currency)}, касса {money(cashMinor, currency)})
+          </li>
+          {gapMinor !== 0 ? (
+            <li className="text-amber-300/90">
+              {gapMinor > 0
+                ? `Останется перенос (недоплата): +${(gapMinor / 100).toFixed(2)}`
+                : `Переплата этой волны: ${(Math.abs(gapMinor) / 100).toFixed(2)}`}
+            </li>
+          ) : (
+            <li>Остаток волны: 0</li>
+          )}
+        </ul>
+      </div>
+      {row.kind === 'MONTH_SETTLEMENT' ? (
+        <div>
+          <p className="font-medium uppercase tracking-wide text-slate-500">
+            Откуда перенос
+          </p>
+          {breakdown?.snapshotMismatch ? (
+            <p className="mt-1 text-amber-300/90">
+              На листе {money(breakdown.carryInMinor, currency)}, а последний
+              подтверждённый расчёт оставил{' '}
+              {money(breakdown.priorSettlementCarryOutMinor ?? 0, currency)}.
+              Черновик держит старый снимок.
+            </p>
+          ) : null}
+          {breakdown?.chain?.length ? (
+            <ul className="mt-1 space-y-1">
+              {breakdown.chain.map((link) => (
+                <li
+                  key={`${link.periodFrom}-${link.periodTo}`}
+                  className="border-t border-slate-800/80 pt-1 first:border-0 first:pt-0"
+                >
+                  <span className="text-slate-300">
+                    {isoRangeRu(link.periodFrom, link.periodTo)}
+                  </span>
+                  {' · '}
+                  к выплате {money(link.payableMinor, currency)}
+                  {' · '}
+                  выдано {money(link.paidMinor, currency)}
+                  {' · '}
+                  <span
+                    className={
+                      link.kind === 'CLOSED'
+                        ? 'text-slate-500'
+                        : 'text-amber-300/90'
+                    }
+                  >
+                    {carryLinkKindRu(link.kind)}{' '}
+                    {link.carryOutMinor === 0
+                      ? '0'
+                      : money(link.carryOutMinor, currency)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-1 text-slate-500">
+              Нет подтверждённых расчётов 15-го до этого периода
+              {row.carryInMinor !== 0
+                ? ' — сумма могла остаться от старого баланса'
+                : ''}
+              .
+            </p>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 /** Fact advance paid (card+cash), not accrued totalMinor. */
@@ -334,6 +519,8 @@ export function PayrollPayoutsPanel({
   const [message, setMessage] = useState('');
   const [presence, setPresence] = useState<PayrollPayoutPresence | null>(null);
   const [focusedRowUserId, setFocusedRowUserId] = useState<string | null>(null);
+  /** Expanded «перенос / переплата» drill-down under FIO. */
+  const [carryOpen, setCarryOpen] = useState<Record<string, boolean>>({});
   const ctxRef = useRef<PayoutCtx>({
     payKind,
     payYear,
@@ -1018,12 +1205,16 @@ export function PayrollPayoutsPanel({
   const applyQuickAdj = async (
     userId: string,
     kind: 'fine' | 'bonus',
+    amountMinorOverride?: number,
   ) => {
     const token = getToken();
     if (!token) return;
     const d = draftsRef.current[userId];
     const raw = kind === 'fine' ? d?.fine : d?.bonus;
-    const abs = Math.abs(parseMoneyToMinor(raw || '0'));
+    const abs =
+      amountMinorOverride !== undefined
+        ? Math.abs(Math.round(amountMinorOverride))
+        : Math.abs(parseMoneyToMinor(raw || '0'));
     if (!abs) {
       setMessage(kind === 'fine' ? 'Укажите сумму штрафа' : 'Укажите сумму премии');
       return;
@@ -1035,7 +1226,7 @@ export function PayrollPayoutsPanel({
     setBusy(true);
     setMessage('');
     try {
-      await api.payrollAdjustment(token, {
+      const created = await api.payrollAdjustment(token, {
         userId,
         amountMinor: kind === 'fine' ? -abs : abs,
         reason: kind === 'fine' ? 'Штраф' : 'Премия',
@@ -1043,13 +1234,32 @@ export function PayrollPayoutsPanel({
         periodTo,
       });
       updateDraft(userId, kind === 'fine' ? { fine: '' } : { bonus: '' });
-      setMessage(kind === 'fine' ? 'Штраф добавлен' : 'Премия добавлена');
+      const periodLabel = `${created.periodFrom}–${created.periodTo}`;
+      setMessage(
+        kind === 'fine'
+          ? `Штраф ${(abs / 100).toFixed(2)} BYN записан в ${periodLabel}`
+          : `Премия ${(abs / 100).toFixed(2)} BYN записана в ${periodLabel}`,
+      );
       await load();
+      onPayoutAmountsChanged?.(userId);
     } catch (e) {
       setMessage(e instanceof Error ? e.message : 'Не удалось добавить');
     } finally {
       setBusy(false);
     }
+  };
+
+  /** Card+cash above payable by more than 15 BYN → bonus = exact gap. */
+  const applyOverpayBonus = (row: PayrollPayoutPreview) => {
+    const d = draftsRef.current[row.performerId];
+    const paid =
+      parseMoneyToMinor(d?.card || '0') + parseMoneyToMinor(d?.cash || '0');
+    const gap = paid - row.payableMinor;
+    if (!isPayoutOverTolerance(row.payableMinor, paid) || gap <= 0) {
+      setMessage('Нет переплаты сверх допуска — премия не нужна');
+      return;
+    }
+    void applyQuickAdj(row.performerId, 'bonus', gap);
   };
 
   const confirmSelected = async () => {
@@ -1543,17 +1753,20 @@ export function PayrollPayoutsPanel({
                               </p>
                             </div>
                           </div>
-                          {(r.carryInMinor !== 0 || rem) && (
-                            <p className="text-[11px] text-slate-500">
-                              {r.carryInMinor !== 0
-                                ? `перенос ${money(r.carryInMinor, currency)}`
-                                : null}
-                              {r.carryInMinor !== 0 && rem ? ' · ' : null}
-                              {rem ? (
-                                <span className="text-amber-300/90">{rem}</span>
-                              ) : null}
-                            </p>
-                          )}
+                          <CarryRemainderDrill
+                            row={r}
+                            currency={currency}
+                            cardMinor={card}
+                            cashMinor={cash}
+                            rem={rem}
+                            open={Boolean(carryOpen[r.performerId])}
+                            onToggle={() =>
+                              setCarryOpen((prev) => ({
+                                ...prev,
+                                [r.performerId]: !prev[r.performerId],
+                              }))
+                            }
+                          />
                           {peerLock ? (
                             <p className="text-[11px] text-amber-300/90">
                               Строку редактирует {peerLock.editorName}.
@@ -1673,6 +1886,21 @@ export function PayrollPayoutsPanel({
                               </button>
                             </div>
                           </div>
+                          {isPayoutOverTolerance(r.payableMinor, card + cash) ? (
+                            <button
+                              type="button"
+                              className="btn-secondary w-full px-2 py-1 text-[10px] text-amber-200"
+                              disabled={busy || peerLocked || paid}
+                              title="Премия на разницу карта+касса − к выплате"
+                              onClick={() => applyOverpayBonus(r)}
+                            >
+                              Премия на переплату{' '}
+                              {(
+                                (card + cash - r.payableMinor) /
+                                100
+                              ).toFixed(2)}
+                            </button>
+                          ) : null}
                         </div>
                       </div>
                     </li>
@@ -1761,17 +1989,20 @@ export function PayrollPayoutsPanel({
                                 </span>
                               ) : null}
                             </button>
-                            {(r.carryInMinor !== 0 || rem) && (
-                              <p className="mt-0.5 text-[10px] text-slate-500">
-                                {r.carryInMinor !== 0
-                                  ? `перенос ${money(r.carryInMinor, currency)}`
-                                  : null}
-                                {r.carryInMinor !== 0 && rem ? ' · ' : null}
-                                {rem ? (
-                                  <span className="text-amber-300/90">{rem}</span>
-                                ) : null}
-                              </p>
-                            )}
+                            <CarryRemainderDrill
+                              row={r}
+                              currency={currency}
+                              cardMinor={card}
+                              cashMinor={cash}
+                              rem={rem}
+                              open={Boolean(carryOpen[r.performerId])}
+                              onToggle={() =>
+                                setCarryOpen((prev) => ({
+                                  ...prev,
+                                  [r.performerId]: !prev[r.performerId],
+                                }))
+                              }
+                            />
                             <div className="mt-1.5 flex flex-wrap items-center gap-1">
                               <input
                                 className="input w-[4.5rem] py-1 text-[11px]"
@@ -1821,6 +2052,24 @@ export function PayrollPayoutsPanel({
                               >
                                 +
                               </button>
+                              {isPayoutOverTolerance(
+                                r.payableMinor,
+                                card + cash,
+                              ) ? (
+                                <button
+                                  type="button"
+                                  className="btn-secondary px-1.5 py-0.5 text-[10px] text-amber-200"
+                                  disabled={busy || paid}
+                                  title="Премия на разницу карта+касса − к выплате"
+                                  onClick={() => applyOverpayBonus(r)}
+                                >
+                                  Премия на переплату{' '}
+                                  {(
+                                    (card + cash - r.payableMinor) /
+                                    100
+                                  ).toFixed(2)}
+                                </button>
+                              ) : null}
                             </div>
                           </td>
                           <td

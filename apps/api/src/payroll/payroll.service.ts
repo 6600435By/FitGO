@@ -56,6 +56,8 @@ import {
   type PayrollCorporateSaleDto,
   type PayrollPeriodSummary,
   type PayrollPaidPayoutsSummary,
+  type PayrollCarryBreakdown,
+  type PayrollCarryChainLink,
   type PayrollPayoutDto,
   type PayrollPayoutKind,
   type PayrollAdvanceBreakdown,
@@ -168,6 +170,7 @@ import {
 import {
   PAYROLL_DEBT_HINT,
   PAYROLL_EXCLUDED_HINT,
+  PAYROLL_SPA_PAID_LATER_HINT_PREFIX,
   dedupeSpaPayrollUnits,
   payrollClientNamesMatch,
   spaUnitCoversVisit,
@@ -1462,6 +1465,25 @@ export class PayrollService {
       }
     }
 
+    // ── SPA late debt pay: like PT — earn in the month of paidAt, not visit ──
+    // Visit month keeps a visible non-earning line; payment month gets one trusted row.
+    if (isSpecialist) {
+      await this.applySpaLateDebtPayToUnits({
+        clubId,
+        performerId,
+        from,
+        to,
+        fromD,
+        toD,
+        units,
+        performerCodes,
+        performerName,
+        spaPaidViaOnex,
+        spaVisitSaleLines,
+        remarkKeys,
+      });
+    }
+
     // ── FitGO PT under trainer_pt_control (confirmed + linked doc → payroll) ─
     const ptControlOn = await this.features.isEnabled('trainer_pt_control');
     /** Control-era FitGO booking ids — Onex/sale must not also pay these. */
@@ -2397,6 +2419,535 @@ export class PayrollService {
     );
   }
 
+  /**
+   * SPA debt settled after the visit month: demote visit-month earn and emit
+   * one trusted unit in the payment month (rate day = club day of paidAt).
+   */
+  private async applySpaLateDebtPayToUnits(input: {
+    clubId: string;
+    performerId: string;
+    from: string;
+    to: string;
+    fromD: Date;
+    toD: Date;
+    units: WorkUnit[];
+    performerCodes: string[];
+    performerName: string;
+    spaPaidViaOnex: Set<string>;
+    spaVisitSaleLines: Set<string>;
+    remarkKeys: string[];
+  }): Promise<void> {
+    const {
+      clubId,
+      performerId,
+      fromD,
+      toD,
+      units,
+      performerCodes,
+      performerName,
+      spaPaidViaOnex,
+      spaVisitSaleLines,
+      remarkKeys,
+    } = input;
+
+    const isRetailSpaProduct = (product: string, productExternalId?: string | null) => {
+      if (!isSpaLikeSessionTitle(product)) return false;
+      if (isMultiVisitPackSale(product)) return false;
+      if (
+        isSpaAllSportsBioimpedance({
+          serviceExternalId: productExternalId,
+          title: product,
+        })
+      ) {
+        return false;
+      }
+      return true;
+    };
+
+    const skipSpaLateUnit = (u: WorkUnit) =>
+      u.kind !== 'SPA' ||
+      Boolean(u.spaMembershipQuota) ||
+      Boolean(u.isSpaAllSportsBioimpedance) ||
+      Boolean(u.spaBlockPriceSource) ||
+      /\(блок\)\s*$/i.test(u.title ?? '') ||
+      /\(абонемент\)/i.test(u.title ?? '');
+
+    const paidAtNoonIso = (paidAt: Date) =>
+      dateOnly(clubDayIso(paidAt)).toISOString();
+
+    const toCandidate = (
+      sale: {
+        id?: string;
+        externalId?: string | null;
+        documentId?: string | null;
+        occurredAt: Date;
+        paidAt?: Date | null;
+        productName?: string | null;
+        productExternalId?: string | null;
+        clientExternalId?: string | null;
+        clientName?: string | null;
+        performerExternalId?: string | null;
+        performerName?: string | null;
+        saleAmount?: number | null;
+        paidAmount?: number | null;
+        operationType?: string | null;
+        cash?: number | null;
+        card?: number | null;
+        cashless?: number | null;
+        personalAccount?: number | null;
+      },
+      paidAt: Date,
+    ): SpaSaleCandidate | null => {
+      const product = sale.productName ?? '';
+      if (!isRetailSpaProduct(product, sale.productExternalId)) return null;
+      if (!revenueMatchesSpaPerformer(sale, performerCodes, performerName)) {
+        return null;
+      }
+      if (isPlaceholderClassEmployeeName(sale.performerName)) return null;
+      if (!sale.performerName?.trim() && !sale.performerExternalId?.trim()) {
+        return null;
+      }
+      return {
+        externalId: sale.externalId || sale.id || '',
+        documentId: sale.documentId,
+        occurredAt: sale.occurredAt,
+        paidAt,
+        productName: product,
+        productExternalId: sale.productExternalId,
+        clientExternalId: sale.clientExternalId,
+        clientName: sale.clientName,
+        performerExternalId: sale.performerExternalId,
+        performerName: sale.performerName,
+        saleAmount: Number(sale.saleAmount) || 0,
+        paidAmount: Number(sale.paidAmount) || 0,
+        operationType: sale.operationType ?? 'sale',
+        cash: sale.cash,
+        card: sale.card,
+        cashless: sale.cashless,
+        personalAccount: sale.personalAccount,
+      };
+    };
+
+    const lastName = performerName.trim().split(/\s+/)[0] ?? '';
+    const performerRevenueOr: Array<Record<string, unknown>> = [];
+    if (performerCodes.length > 0) {
+      performerRevenueOr.push({ performerExternalId: { in: performerCodes } });
+      performerRevenueOr.push({ employeeExternalId: { in: performerCodes } });
+    }
+    if (lastName) {
+      performerRevenueOr.push({
+        performerName: { contains: lastName, mode: 'insensitive' },
+      });
+      performerRevenueOr.push({
+        employeeName: { contains: lastName, mode: 'insensitive' },
+      });
+    }
+    const performerScope =
+      performerRevenueOr.length > 0 ? { OR: performerRevenueOr } : {};
+
+    const exactPaidAt = (
+      map: Map<string, Date>,
+      ...ids: Array<string | null | undefined>
+    ): Date | undefined => {
+      for (const id of ids) {
+        const t = id?.trim();
+        if (t && map.has(t)) return map.get(t);
+      }
+      return undefined;
+    };
+
+    // ── Demote visit-month earn when settled after this period ─────────────
+    const afterPayRows = await this.prisma.clubRevenueEntry.findMany({
+      where: {
+        clubId,
+        isActive: true,
+        paidAt: { gt: toD },
+        ...performerScope,
+      },
+    });
+    const afterPayIds = [
+      ...new Set(
+        afterPayRows
+          .flatMap((r) => [r.documentId?.trim(), r.externalId?.trim()])
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const paidAtAfterByBasis = new Map<string, Date>();
+    for (const r of afterPayRows) {
+      if (!r.paidAt || r.paidAt.getTime() <= toD.getTime()) continue;
+      for (const id of [r.documentId?.trim(), r.externalId?.trim()]) {
+        if (!id) continue;
+        const prev = paidAtAfterByBasis.get(id);
+        if (!prev || r.paidAt > prev) paidAtAfterByBasis.set(id, r.paidAt);
+      }
+    }
+    const afterAnchors =
+      afterPayIds.length === 0
+        ? []
+        : await this.prisma.clubRevenueEntry.findMany({
+            where: {
+              clubId,
+              isActive: true,
+              occurredAt: { lte: toD },
+              operationType: { in: ['sale', 'unpaid', 'debt_writeoff'] },
+              OR: [
+                { documentId: { in: afterPayIds } },
+                { externalId: { in: afterPayIds } },
+              ],
+            },
+          });
+    const demoteCandidates: SpaSaleCandidate[] = [];
+    for (const sale of afterAnchors) {
+      const paidAt = exactPaidAt(
+        paidAtAfterByBasis,
+        preferredSaleBasisId({
+          externalId: sale.externalId,
+          documentId: sale.documentId,
+        }),
+        sale.externalId,
+        sale.documentId,
+      );
+      if (!paidAt || paidAt.getTime() <= toD.getTime()) continue;
+      const c = toCandidate(sale, paidAt);
+      if (c) demoteCandidates.push(c);
+    }
+    for (const sale of afterPayRows) {
+      if (!sale.occurredAt || sale.occurredAt.getTime() > toD.getTime()) continue;
+      if (!sale.paidAt || sale.paidAt.getTime() <= toD.getTime()) continue;
+      const c = toCandidate(sale, sale.paidAt);
+      if (c) demoteCandidates.push(c);
+    }
+    const demoteCollapsed = collapseSpaSalesByLine(demoteCandidates);
+    const demoteBySaleId = new Map<string, Date>();
+    const demoteVisits: Array<{
+      clientName?: string | null;
+      productName?: string | null;
+      visitDay: string;
+      paidAt: Date;
+    }> = [];
+    for (const sale of demoteCollapsed) {
+      const debtWriteOff =
+        (sale.operationType ?? '').toLowerCase() === 'debt_writeoff';
+      if (!saleIsPaid(sale) && !debtWriteOff) continue;
+      const paidAt = sale.paidAt;
+      if (!paidAt || paidAt.getTime() <= toD.getTime()) continue;
+      for (const id of [
+        sale.externalId?.trim(),
+        sale.documentId?.trim(),
+        preferredSaleBasisId({
+          externalId: sale.externalId,
+          documentId: sale.documentId ?? null,
+        }),
+      ]) {
+        if (id) demoteBySaleId.set(id, paidAt);
+      }
+      demoteVisits.push({
+        clientName: sale.clientName,
+        productName: sale.productName,
+        visitDay: clubDayIso(sale.occurredAt),
+        paidAt,
+      });
+    }
+
+    for (const u of units) {
+      if (skipSpaLateUnit(u)) continue;
+      let paidAt: Date | undefined;
+      const saleExt = u.saleExternalId?.trim();
+      if (saleExt) paidAt = demoteBySaleId.get(saleExt);
+      if (!paidAt) {
+        const unitDay = clubDayIso(u.occurredAt);
+        const unitTitle = (u.title ?? '').replace(
+          /\s*·\s*визит\s+\d{4}-\d{2}-\d{2}\s*$/i,
+          '',
+        );
+        for (const v of demoteVisits) {
+          if (v.visitDay !== unitDay) continue;
+          if (!payrollClientNamesMatch(u.clientName, v.clientName)) continue;
+          if (!serviceNamesMatch(unitTitle, v.productName)) continue;
+          paidAt = v.paidAt;
+          break;
+        }
+      }
+      if (!paidAt) continue;
+      u.payrollTrusted = false;
+      u.earnMinor = undefined;
+      u.ratePercent = undefined;
+      pushWorkUnitTrust(
+        u,
+        'AMBER',
+        `${PAYROLL_SPA_PAID_LATER_HINT_PREFIX}: ${clubDayIso(paidAt)}`,
+      );
+    }
+
+    // ── Emit earn in payment month for older fully settled SPA debt ────────
+    const lateRowsRaw = await this.prisma.clubRevenueEntry.findMany({
+      where: {
+        clubId,
+        isActive: true,
+        AND: [
+          {
+            OR: [
+              { paidAt: { gte: fromD, lte: toD } },
+              {
+                operationType: 'debt_writeoff',
+                occurredAt: { gte: fromD, lte: toD },
+              },
+            ],
+          },
+          ...(performerRevenueOr.length > 0
+            ? [{ OR: performerRevenueOr }]
+            : []),
+        ],
+      },
+    });
+    const lateRows = lateRowsRaw.filter((sale) =>
+      isRetailSpaProduct(sale.productName ?? '', sale.productExternalId),
+    );
+    const payBasisIds = [
+      ...new Set(
+        lateRows
+          .flatMap((r) => [r.documentId?.trim(), r.externalId?.trim()])
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const paidAtByBasis = new Map<string, Date>();
+    for (const r of lateRows) {
+      const at =
+        r.paidAt ??
+        ((r.operationType ?? '').toLowerCase() === 'debt_writeoff'
+          ? r.occurredAt
+          : null);
+      if (!at || at < fromD || at > toD) continue;
+      for (const id of [r.documentId?.trim(), r.externalId?.trim()]) {
+        if (!id) continue;
+        const prev = paidAtByBasis.get(id);
+        if (!prev || at > prev) paidAtByBasis.set(id, at);
+      }
+    }
+
+    const olderSales =
+      payBasisIds.length === 0
+        ? []
+        : await this.prisma.clubRevenueEntry.findMany({
+            where: {
+              clubId,
+              isActive: true,
+              occurredAt: { lt: fromD },
+              operationType: { in: ['sale', 'unpaid', 'debt_writeoff'] },
+              OR: [
+                { documentId: { in: payBasisIds } },
+                { externalId: { in: payBasisIds } },
+              ],
+            },
+          });
+
+    const lateCandidates: SpaSaleCandidate[] = [];
+    for (const sale of olderSales) {
+      const paidAt = exactPaidAt(
+        paidAtByBasis,
+        preferredSaleBasisId({
+          externalId: sale.externalId,
+          documentId: sale.documentId,
+        }),
+        sale.externalId,
+        sale.documentId,
+      );
+      if (!paidAt) continue;
+      const c = toCandidate(sale, paidAt);
+      if (c) lateCandidates.push(c);
+    }
+    for (const sale of lateRows) {
+      if (!sale.occurredAt || sale.occurredAt.getTime() >= fromD.getTime()) {
+        continue;
+      }
+      const paidAt =
+        sale.paidAt ??
+        ((sale.operationType ?? '').toLowerCase() === 'debt_writeoff'
+          ? sale.occurredAt
+          : null);
+      if (!paidAt || paidAt < fromD || paidAt > toD) continue;
+      const c = toCandidate(sale, paidAt);
+      if (c) lateCandidates.push(c);
+    }
+
+    const collapsed = collapseSpaSalesByLine(lateCandidates);
+    const emitDocIds = [
+      ...new Set(
+        collapsed
+          .flatMap((s) => [s.externalId?.trim(), s.documentId?.trim()])
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+
+    const pushLateBookingUnit = async (docIds: string[]) => {
+      if (docIds.length === 0) return;
+      const lateBookings = await this.prisma.spaBooking.findMany({
+        where: {
+          clubId,
+          specialistId: performerId,
+          startAt: { lt: fromD },
+          linkedSaleExternalId: { in: docIds },
+          status: { not: 'CANCELLED' },
+          paymentType: { not: 'QUOTA' },
+          membershipPackageId: null,
+        },
+        include: { service: true, client: true },
+      });
+      for (const b of lateBookings) {
+        if (isSpaStaffTimeBlock(b)) continue;
+        const linked = b.linkedSaleExternalId?.trim();
+        if (!linked) continue;
+        if (
+          spaPaidViaOnex.has(b.id) ||
+          spaPaidViaOnex.has(`spalate:${linked}`) ||
+          spaPaidViaOnex.has(`spalate:bk:${b.id}`)
+        ) {
+          continue;
+        }
+        if (
+          units.some(
+            (u) =>
+              u.kind === 'SPA' &&
+              u.payrollTrusted &&
+              (u.saleExternalId?.trim() === linked ||
+                String(u.id) === `spalate:bk:${b.id}`),
+          )
+        ) {
+          continue;
+        }
+        const bioimpedance = isSpaAllSportsBioimpedance({
+          serviceExternalId: b.service.externalId,
+          title: b.service.name,
+        });
+        if (bioimpedance) continue;
+        const paySale = collapsed.find(
+          (s) =>
+            s.externalId?.trim() === linked ||
+            s.documentId?.trim() === linked,
+        );
+        const paidAt =
+          paySale?.paidAt ??
+          exactPaidAt(paidAtByBasis, linked) ??
+          (paySale &&
+          (paySale.operationType ?? '').toLowerCase() === 'debt_writeoff'
+            ? paySale.occurredAt
+            : null);
+        if (!paidAt || paidAt < fromD || paidAt > toD) continue;
+        if (paySale) {
+          const debtWriteOff =
+            (paySale.operationType ?? '').toLowerCase() === 'debt_writeoff';
+          if (!saleIsPaid(paySale) && !debtWriteOff) continue;
+        }
+        const clientName = b.client
+          ? `${b.client.lastName} ${b.client.firstName}`.trim()
+          : b.guestName ?? undefined;
+        const visitDay = clubDayIso(b.startAt);
+        const unitId = `spalate:bk:${b.id}`;
+        const priceMinor = b.priceMinor ?? b.service.priceMinor ?? undefined;
+        if (!priceMinor || priceMinor <= 0) continue;
+        const paidDay = clubDayIso(paidAt);
+        units.push({
+          id: unitId,
+          kind: 'SPA',
+          performerId,
+          title: `${b.service.name} · визит ${visitDay}`,
+          occurredAt: paidAtNoonIso(paidAt),
+          quantity: 1,
+          priceMinor,
+          trustBand: 'GREEN',
+          trustResolution: 'NONE',
+          payrollTrusted: true,
+          clientName,
+          serviceId: b.serviceId,
+          serviceExternalId: b.service.externalId ?? undefined,
+          sessionKey: fitgoSessionKey('SPA', unitId),
+          saleExternalId: linked,
+          saleOccurredAt: b.startAt.toISOString(),
+          trustHints: [`Визит ${visitDay}, оплата ${paidDay}`],
+        });
+        remarkKeys.push(fitgoSessionKey('SPA', unitId));
+        spaPaidViaOnex.add(unitId);
+        spaPaidViaOnex.add(b.id);
+        spaPaidViaOnex.add(`spalate:${linked}`);
+      }
+    };
+
+    if (!collapsed.length) {
+      await pushLateBookingUnit(payBasisIds);
+      return;
+    }
+
+    const seenLate = new Set<string>();
+    for (const sale of collapsed) {
+      const product = sale.productName ?? '';
+      const debtWriteOff =
+        (sale.operationType ?? '').toLowerCase() === 'debt_writeoff';
+      if (!saleIsPaid(sale) && !debtWriteOff) continue;
+      const saleExt = sale.externalId?.trim();
+      const docKey = preferredSaleBasisId({
+        externalId: sale.externalId,
+        documentId: sale.documentId ?? null,
+      });
+      const lineKey = spaSaleLineKey(sale);
+      if (!lineKey || seenLate.has(lineKey)) continue;
+      if (spaVisitSaleLines.has(lineKey)) continue;
+      if (
+        saleExt &&
+        units.some(
+          (u) =>
+            u.kind === 'SPA' &&
+            u.payrollTrusted &&
+            u.saleExternalId?.trim() === saleExt &&
+            !String(u.id).startsWith('spalate:'),
+        )
+      ) {
+        continue;
+      }
+      if (
+        saleExt &&
+        (spaPaidViaOnex.has(`spalate:${saleExt}`) ||
+          spaPaidViaOnex.has(`revsale:${lineKey}`))
+      ) {
+        continue;
+      }
+      const amountMajor = saleLineTotalMajor(sale) || saleAmountMajor(sale);
+      if (amountMajor <= 0.009 && !debtWriteOff) continue;
+      const paidAt =
+        sale.paidAt ?? (debtWriteOff ? sale.occurredAt : null);
+      if (!paidAt || paidAt < fromD || paidAt > toD) continue;
+      const visitDay = clubDayIso(sale.occurredAt);
+      const paidDay = clubDayIso(paidAt);
+      const unitId = `spalate:${lineKey}`;
+      if (spaPaidViaOnex.has(unitId)) continue;
+      const priceMinor = Math.round(amountMajor * 100);
+      units.push({
+        id: unitId,
+        kind: 'SPA',
+        performerId,
+        title: `${product || 'SPA'} · визит ${visitDay}`,
+        occurredAt: paidAtNoonIso(paidAt),
+        quantity: 1,
+        priceMinor,
+        trustBand: 'GREEN',
+        trustResolution: 'NONE',
+        payrollTrusted: true,
+        clientName: sale.clientName ?? undefined,
+        serviceExternalId: sale.productExternalId ?? undefined,
+        sessionKey: saleSessionKey('SPA', unitId),
+        saleExternalId: saleExt || docKey,
+        saleOccurredAt: sale.occurredAt.toISOString(),
+        trustHints: [`Визит ${visitDay}, оплата ${paidDay}`],
+      });
+      remarkKeys.push(saleSessionKey('SPA', unitId));
+      spaPaidViaOnex.add(unitId);
+      if (saleExt) spaPaidViaOnex.add(`spalate:${saleExt}`);
+      seenLate.add(lineKey);
+      spaVisitSaleLines.add(lineKey);
+    }
+
+    await pushLateBookingUnit(emitDocIds);
+  }
+
   async getPeriodSummary(
     clubId: string,
     performerId: string,
@@ -3272,51 +3823,47 @@ export class PayrollService {
     const balance = await this.prisma.payrollStaffBalance.findUnique({
       where: { clubId_userId: { clubId, userId } },
     });
-    // Carry only on 15th. Advance under/over is absorbed via fact deduction.
-    // Legacy: 25th wrote under/over into balance — if balance still equals that
-    // advance carryOut, use the advance's carryIn (pre-25th remainder) once.
-    // When a payout already exists for this wave, never re-read live balance as
-    // carryIn (it holds this wave's carryOut → «останется перенос» ghost).
+    // Carry only on 15th = prior PAID settlement carryOut (not draft snap /
+    // live balance). Legacy advance carryOut pollution only clears the hint.
     let carryInMinor = 0;
     let carryHint = balance?.hint ?? undefined;
     if (kind === 'MONTH_SETTLEMENT') {
       const bal = balance?.balanceMinor ?? 0;
       const firstAdvance = advancePriors[0];
-      let liveCarry = bal;
       if (
         firstAdvance &&
         firstAdvance.carryOutMinor !== 0 &&
         bal === firstAdvance.carryOutMinor
       ) {
-        // Drop legacy advance under/over from balance; keep pre-25th carry only.
-        liveCarry = firstAdvance.carryInMinor;
         carryHint = undefined;
       }
-      const priorCarryOut = existing
-        ? await this.findPriorSettlementCarryOut(clubId, userId, range.from)
-        : null;
+      const priorSettlement = await this.findPriorSettlement(
+        clubId,
+        userId,
+        range.from,
+      );
+      const priorCarryOut =
+        priorSettlement !== null ? priorSettlement.carryOutMinor : null;
       carryInMinor = resolveSettlementCarryInMinor({
-        liveBalanceMinor: liveCarry,
+        liveBalanceMinor: 0,
         existing: existing
           ? {
               carryInMinor: existing.carryInMinor ?? 0,
               carryOutMinor: existing.carryOutMinor ?? 0,
             }
           : null,
-        priorSettlementCarryOutMinor: existing ? priorCarryOut : null,
+        priorSettlementCarryOutMinor: priorCarryOut,
       });
-      if (
-        existing &&
-        carryInMinor === 0 &&
-        (existing.carryInMinor ?? 0) !== 0
-      ) {
+      if (priorSettlement && carryInMinor !== 0) {
+        carryHint = `с расчёта ${priorSettlement.periodFrom}–${priorSettlement.periodTo}`;
+      } else if (carryInMinor === 0) {
         carryHint = undefined;
       }
       if (carryInMinor !== 0) {
         const sign = carryInMinor > 0 ? '+' : '';
         hints.push(
           carryHint
-            ? `Перенос остатка ${sign}${(carryInMinor / 100).toFixed(2)}: ${carryHint}`
+            ? `Перенос остатка ${sign}${(carryInMinor / 100).toFixed(2)} ${carryHint}`
             : `Перенос остатка с прошлой выплаты: ${sign}${(carryInMinor / 100).toFixed(2)}`,
         );
       }
@@ -3336,54 +3883,66 @@ export class PayrollService {
     const totalMinor = remainder.totalMinor;
     const payableMinor = remainder.payableMinor;
 
-    // Heal polluted same-wave carry on PAID only (never mutate DRAFT on GET,
-    // and never write staff balance for an unconfirmed draft).
+    // Sync payout snap when it disagrees with prior PAID carryOut.
+    // DRAFT: fix snap only (no staff balance). PAID: also recalc carryOut + balance.
     let existingForPreview = existing;
     if (
       kind === 'MONTH_SETTLEMENT' &&
       existing &&
-      existing.status === PayrollPayoutStatus.PAID &&
-      carryInMinor === 0 &&
-      (existing.carryInMinor ?? 0) !== 0
+      Math.round(existing.carryInMinor ?? 0) !== Math.round(carryInMinor)
     ) {
-      const factPaid =
-        existing.cardTransferMinor +
-        (existing.actualCashMinor ?? existing.cashMinor);
-      const healedCarryOut = payableMinor - factPaid;
-      const waveLabel = 'расчёта 15-е';
-      const healedHint =
-        healedCarryOut === 0
-          ? null
-          : healedCarryOut > 0
-            ? `недоплата ${(healedCarryOut / 100).toFixed(2)} с ${waveLabel} ${range.from}–${range.to}`
-            : `переплата ${(Math.abs(healedCarryOut) / 100).toFixed(2)} с ${waveLabel} ${range.from}–${range.to}`;
-      existingForPreview = await this.prisma.payrollPayout.update({
-        where: { id: existing.id },
-        data: {
-          carryInMinor: 0,
-          carryOutMinor: healedCarryOut,
-          totalMinor,
-          earnedMinor,
-          priorPaidMinor,
-        },
-        include: { user: true },
-      });
-      await this.prisma.payrollStaffBalance.upsert({
-        where: { clubId_userId: { clubId, userId } },
-        create: {
-          clubId,
-          userId,
-          balanceMinor: healedCarryOut,
-          hint: healedHint,
-        },
-        update: {
-          balanceMinor: healedCarryOut,
-          hint: healedHint,
-        },
-      });
-      hints.push(
-        'Сброшен ложный перенос (остаток этой же выплаты) — баланс пересчитан',
-      );
+      if (existing.status === PayrollPayoutStatus.DRAFT) {
+        existingForPreview = await this.prisma.payrollPayout.update({
+          where: { id: existing.id },
+          data: {
+            carryInMinor,
+            totalMinor,
+            earnedMinor,
+            priorPaidMinor,
+          },
+          include: { user: true },
+        });
+        hints.push('Перенос черновика синхронизирован с прошлым расчётом 15-го');
+      } else if (existing.status === PayrollPayoutStatus.PAID) {
+        const factPaid =
+          existing.cardTransferMinor +
+          (existing.actualCashMinor ?? existing.cashMinor);
+        const healedCarryOut = payableMinor - factPaid;
+        const waveLabel = 'расчёта 15-е';
+        const healedHint =
+          healedCarryOut === 0
+            ? null
+            : healedCarryOut > 0
+              ? `недоплата ${(healedCarryOut / 100).toFixed(2)} с ${waveLabel} ${range.from}–${range.to}`
+              : `переплата ${(Math.abs(healedCarryOut) / 100).toFixed(2)} с ${waveLabel} ${range.from}–${range.to}`;
+        existingForPreview = await this.prisma.payrollPayout.update({
+          where: { id: existing.id },
+          data: {
+            carryInMinor,
+            carryOutMinor: healedCarryOut,
+            totalMinor,
+            earnedMinor,
+            priorPaidMinor,
+          },
+          include: { user: true },
+        });
+        await this.prisma.payrollStaffBalance.upsert({
+          where: { clubId_userId: { clubId, userId } },
+          create: {
+            clubId,
+            userId,
+            balanceMinor: healedCarryOut,
+            hint: healedHint,
+          },
+          update: {
+            balanceMinor: healedCarryOut,
+            hint: healedHint,
+          },
+        });
+        hints.push(
+          'Перенос выплаты синхронизирован с прошлым расчётом 15-го — баланс пересчитан',
+        );
+      }
     }
 
     // Live payable always; PAID card/cash amend only via explicit UI «Изменить».
@@ -3426,6 +3985,16 @@ export class PayrollService {
 
     const staffDebtMinor = await this.staffDebtMinorForPayout(clubId, userId);
 
+    const carryBreakdown =
+      kind === 'MONTH_SETTLEMENT'
+        ? await this.buildCarryBreakdown(
+            clubId,
+            userId,
+            range.from,
+            carryInMinor,
+          )
+        : undefined;
+
     const preview: PayrollPayoutPreview = {
       kind,
       periodFrom: range.from,
@@ -3442,6 +4011,7 @@ export class PayrollService {
       totalMinor,
       carryInMinor,
       carryHint,
+      carryBreakdown,
       payableMinor,
       staffDebtMinor,
       currency: summary.currency,
@@ -4052,12 +4622,16 @@ export class PayrollService {
     return rows.map((r) => this.mapPayout(r));
   }
 
-  /** Latest PAID 15th settlement strictly before this period (for carry heal). */
-  private async findPriorSettlementCarryOut(
+  /** Latest PAID 15th settlement strictly before this period (for carry). */
+  private async findPriorSettlement(
     clubId: string,
     userId: string,
     beforePeriodFromIso: string,
-  ): Promise<number | null> {
+  ): Promise<{
+    carryOutMinor: number;
+    periodFrom: string;
+    periodTo: string;
+  } | null> {
     const before = dateOnly(beforePeriodFromIso);
     const row = await this.prisma.payrollPayout.findFirst({
       where: {
@@ -4068,9 +4642,93 @@ export class PayrollService {
         periodFrom: { lt: before },
       },
       orderBy: { periodFrom: 'desc' },
-      select: { carryOutMinor: true },
+      select: {
+        carryOutMinor: true,
+        periodFrom: true,
+        periodTo: true,
+      },
     });
+    if (!row) return null;
+    return {
+      carryOutMinor: row.carryOutMinor,
+      periodFrom: utcDateKey(row.periodFrom),
+      periodTo: utcDateKey(row.periodTo),
+    };
+  }
+
+  private async findPriorSettlementCarryOut(
+    clubId: string,
+    userId: string,
+    beforePeriodFromIso: string,
+  ): Promise<number | null> {
+    const row = await this.findPriorSettlement(
+      clubId,
+      userId,
+      beforePeriodFromIso,
+    );
     return row ? row.carryOutMinor : null;
+  }
+
+  /**
+   * Up to 6 prior PAID 15th settlements (newest first) for «перенос» drill-down.
+   */
+  private async buildCarryBreakdown(
+    clubId: string,
+    userId: string,
+    beforePeriodFromIso: string,
+    carryInMinor: number,
+  ): Promise<PayrollCarryBreakdown> {
+    const before = dateOnly(beforePeriodFromIso);
+    const rows = await this.prisma.payrollPayout.findMany({
+      where: {
+        clubId,
+        userId,
+        kind: PrismaPayoutKind.MONTH_SETTLEMENT,
+        status: PayrollPayoutStatus.PAID,
+        periodFrom: { lt: before },
+      },
+      orderBy: { periodFrom: 'desc' },
+      take: 6,
+      select: {
+        periodFrom: true,
+        periodTo: true,
+        cardTransferMinor: true,
+        cashMinor: true,
+        actualCashMinor: true,
+        carryOutMinor: true,
+      },
+    });
+    const chain: PayrollCarryChainLink[] = rows.map((r) => {
+      const paidMinor =
+        r.cardTransferMinor + (r.actualCashMinor ?? r.cashMinor);
+      const carryOutMinor = r.carryOutMinor ?? 0;
+      const payableMinor = paidMinor + carryOutMinor;
+      const kind =
+        carryOutMinor > 0
+          ? ('UNDERPAY' as const)
+          : carryOutMinor < 0
+            ? ('OVERPAY' as const)
+            : ('CLOSED' as const);
+      return {
+        periodFrom: utcDateKey(r.periodFrom),
+        periodTo: utcDateKey(r.periodTo),
+        payableMinor,
+        paidMinor,
+        carryOutMinor,
+        kind,
+      };
+    });
+    const priorSettlementCarryOutMinor =
+      chain.length > 0 ? chain[0]!.carryOutMinor : null;
+    const snapshotMismatch =
+      priorSettlementCarryOutMinor !== null &&
+      Math.round(carryInMinor) !== Math.round(priorSettlementCarryOutMinor);
+    return {
+      carryInMinor: Math.round(carryInMinor),
+      priorSettlementCarryOutMinor,
+      snapshotMismatch,
+      chain,
+    };
   }
 
   /**
@@ -5019,7 +5677,7 @@ export class PayrollService {
       periodFrom: string;
       periodTo: string;
     },
-  ): Promise<PayrollAdjustmentDto & { redirectedFrom?: string }> {
+  ): Promise<PayrollAdjustmentDto> {
     const clubId = requireClubId(actor);
     if (!input.reason?.trim()) {
       throw new BadRequestException('Укажите причину корректировки');
@@ -5027,30 +5685,25 @@ export class PayrollService {
     const amountMinor = this.assertAdjustmentAmount(input.amountMinor);
     this.assertPeriod(input.periodFrom, input.periodTo);
 
-    let periodFrom = input.periodFrom;
-    let periodTo = input.periodTo;
-    let reason = input.reason.trim();
-    let redirectedFrom: string | undefined;
+    const periodFrom = input.periodFrom;
+    const periodTo = input.periodTo;
+    const reason = input.reason.trim();
 
     const locked = await this.prisma.payrollPeriodLock.findUnique({
       where: {
         clubId_userId_periodFrom_periodTo: {
           clubId,
           userId: input.userId,
-          periodFrom: dateOnly(input.periodFrom),
-          periodTo: dateOnly(input.periodTo),
+          periodFrom: dateOnly(periodFrom),
+          periodTo: dateOnly(periodTo),
         },
       },
     });
 
     if (locked) {
-      const now = new Date();
-      const openFrom = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
-      const openTo = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-      periodFrom = openFrom;
-      periodTo = openTo;
-      redirectedFrom = `${input.periodFrom}–${input.periodTo}`;
-      reason = `${reason} [из закрытого ${redirectedFrom}]`;
+      throw new BadRequestException(
+        `Период ${periodFrom}–${periodTo} закрыт. Откройте его или добавьте премию в открытый месяц`,
+      );
     }
 
     const row = await this.prisma.payrollAdjustment.create({
@@ -5074,7 +5727,6 @@ export class PayrollService {
       periodFrom,
       periodTo,
       createdAt: row.createdAt.toISOString(),
-      redirectedFrom,
     };
   }
 
@@ -5773,8 +6425,8 @@ export class PayrollService {
       where: {
         clubId,
         userId,
-        periodFrom: { lte: new Date(`${to}T00:00:00`) },
-        periodTo: { gte: new Date(`${from}T00:00:00`) },
+        periodFrom: { lte: dateOnly(to) },
+        periodTo: { gte: dateOnly(from) },
       },
     });
   }

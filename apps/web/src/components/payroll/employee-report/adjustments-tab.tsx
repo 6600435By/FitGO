@@ -3,6 +3,15 @@
 import type { PayrollAdjustmentDto } from '@fitgo/shared-types';
 import { money } from '@/components/payroll/employee-report/work-unit-status';
 
+function isoDayRu(iso: string): string {
+  const [y, m, d] = iso.split('-');
+  return y && m && d ? `${d}.${m}.${y}` : iso;
+}
+
+function isoRangeRu(from: string, to: string): string {
+  return `${isoDayRu(from)}–${isoDayRu(to)}`;
+}
+
 type Props = {
   canEdit: boolean;
   currency: string;
@@ -95,6 +104,9 @@ export function AdjustmentsTab({
                 >
                   {money(a.amountMinor, currency)}
                 </span>
+                <p className="mt-0.5 text-[11px] tabular-nums text-slate-500">
+                  {isoRangeRu(a.periodFrom, a.periodTo)}
+                </p>
               </div>
               {canEdit ? (
                 <div className="flex gap-3 text-xs">

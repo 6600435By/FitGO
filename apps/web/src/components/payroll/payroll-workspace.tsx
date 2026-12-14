@@ -579,7 +579,6 @@ export function PayrollWorkspace({ mode }: Props) {
       : 'Корректировка добавлена';
     setMessage('');
     try {
-      let skipRefresh = false;
       if (editingAdjId) {
         await api.payrollUpdateAdjustment(token, editingAdjId, {
           amountMinor,
@@ -594,31 +593,22 @@ export function PayrollWorkspace({ mode }: Props) {
           periodFrom: from,
           periodTo: to,
         });
-        if (created.redirectedFrom) {
-          setMessage(
-            `Период закрыт — корректировка в открытый ${created.periodFrom}–${created.periodTo} (из ${created.redirectedFrom})`,
-          );
-          setFrom(created.periodFrom);
-          setTo(created.periodTo);
-          // Period change triggers auto-load; don't refresh stale range.
-          skipRefresh = true;
-        } else {
-          setMessage(successMsg);
-          if (summary) {
-            // Keep list visible if reload fails (heavy summary can 5xx).
-            setSummary({
-              ...summary,
-              adjustments: [...summary.adjustments, created],
-              adjustmentsMinor: summary.adjustmentsMinor + created.amountMinor,
-              totalMinor: summary.totalMinor + created.amountMinor,
-            });
-          }
+        setMessage(
+          `${successMsg}: ${(created.amountMinor / 100).toFixed(2)} BYN в ${created.periodFrom}–${created.periodTo}`,
+        );
+        if (summary) {
+          // Keep list visible if reload fails (heavy summary can 5xx).
+          setSummary({
+            ...summary,
+            adjustments: [...summary.adjustments, created],
+            adjustmentsMinor: summary.adjustmentsMinor + created.amountMinor,
+            totalMinor: summary.totalMinor + created.amountMinor,
+          });
         }
       }
       setAdjAmount('');
       setAdjReason('');
       setEditingAdjId(null);
-      if (skipRefresh) return;
       const token2 = getToken();
       if (!token2) return;
       try {

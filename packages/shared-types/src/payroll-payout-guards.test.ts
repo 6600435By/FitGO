@@ -14,10 +14,10 @@ import {
 }
 
 {
-  // Fresh wave: use live balance.
+  // Fresh wave: prior PAID carryOut, ignore live balance when they differ.
   assert.equal(
     resolveSettlementCarryInMinor({
-      liveBalanceMinor: 970_03,
+      liveBalanceMinor: 50_00,
       existing: null,
       priorSettlementCarryOutMinor: 970_03,
     }),
@@ -26,31 +26,11 @@ import {
 }
 
 {
-  // Amend: use snapshotted carryIn, ignore live balance (would double-count).
+  // No prior PAID settlement → 0 (not live balance / draft snap).
   assert.equal(
     resolveSettlementCarryInMinor({
       liveBalanceMinor: 580_00,
-      existing: { carryInMinor: 0, carryOutMinor: 580_00 },
-      priorSettlementCarryOutMinor: 0,
-    }),
-    0,
-  );
-}
-
-{
-  // Ghost: snap ≈ carryOut and no prior debt → heal to 0.
-  assert.equal(
-    resolveSettlementCarryInMinor({
-      liveBalanceMinor: 5489_30,
-      existing: { carryInMinor: 5491_84, carryOutMinor: 5489_30 },
-      priorSettlementCarryOutMinor: 0,
-    }),
-    0,
-  );
-  assert.equal(
-    resolveSettlementCarryInMinor({
-      liveBalanceMinor: 970_04,
-      existing: { carryInMinor: 970_03, carryOutMinor: 970_04 },
+      existing: null,
       priorSettlementCarryOutMinor: null,
     }),
     0,
@@ -58,14 +38,38 @@ import {
 }
 
 {
-  // Real prior debt kept on amend even when carryIn ≈ carryOut.
+  // Draft snap ignored — use prior PAID carryOut (October closed at 0).
   assert.equal(
     resolveSettlementCarryInMinor({
-      liveBalanceMinor: 970_00,
-      existing: { carryInMinor: 970_00, carryOutMinor: 970_00 },
-      priorSettlementCarryOutMinor: 970_00,
+      liveBalanceMinor: 0,
+      existing: { carryInMinor: -123_25, carryOutMinor: 152_56 },
+      priorSettlementCarryOutMinor: 0,
     }),
-    970_00,
+    0,
+  );
+}
+
+{
+  // Prior underpay kept even when draft snap was something else.
+  assert.equal(
+    resolveSettlementCarryInMinor({
+      liveBalanceMinor: 155_22,
+      existing: { carryInMinor: -5_03, carryOutMinor: 0 },
+      priorSettlementCarryOutMinor: 155_22,
+    }),
+    155_22,
+  );
+}
+
+{
+  // Prior overpay (negative) applied from last PAID settlement.
+  assert.equal(
+    resolveSettlementCarryInMinor({
+      liveBalanceMinor: 0,
+      existing: { carryInMinor: 0, carryOutMinor: 0 },
+      priorSettlementCarryOutMinor: -196_00,
+    }),
+    -196_00,
   );
 }
 
