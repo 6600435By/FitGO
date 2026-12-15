@@ -65,7 +65,16 @@ export function ClubAnalyticsPanel({
   onFilterSegment?: (segment: string) => void;
 }) {
   const [debtOpen, setDebtOpen] = useState<'client' | 'staff' | null>(null);
-  const { money: m, members, visits, services, currency, from, to } = report;
+  const {
+    money: m,
+    members,
+    newClientsCohort: cohort,
+    visits,
+    services,
+    currency,
+    from,
+    to,
+  } = report;
   const netRevenue = {
     ...m.revenue,
     value: Math.max(0, m.revenue.value - m.refunds.value),
@@ -358,7 +367,7 @@ export function ClubAnalyticsPanel({
         </h3>
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <MetricCard label="Активные абонементы" metric={members.active} />
-          <MetricCard label="Новые клиенты" metric={members.newClients} />
+          <MetricCard label="Первый абонемент" metric={members.newClients} />
           <MetricCard label="Продления" metric={members.renewals} />
           <MetricCard label="% продлений" metric={members.renewalRate} />
           <MetricCard label="Отток" metric={members.churn} />
@@ -367,6 +376,278 @@ export function ClubAnalyticsPanel({
           <MetricCard label="Истекают 30 дн." metric={members.expiring30} />
         </div>
       </section>
+
+      {cohort && (
+        <section>
+          <h3 className="mb-2 text-sm font-semibold text-slate-300">
+            Новые клиенты (регистрация)
+          </h3>
+          {!cohort.available ? (
+            <p className="text-sm text-amber-400/90">
+              {cohort.unavailableHint ??
+                'Нет выгрузки регистраций из 1С'}
+            </p>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:grid-cols-7">
+                <MetricCard
+                  label="Зарегистрировано"
+                  metric={cohort.registered}
+                />
+                <MetricCard
+                  label="Конверсия в покупку"
+                  metric={cohort.purchaseConversionPct}
+                />
+                <MetricCard
+                  label="Конверсия в абонемент"
+                  metric={cohort.membershipConversionPct}
+                />
+                <MetricCard
+                  label="Удержание 30 дн."
+                  metric={cohort.retained30Pct}
+                />
+                <MetricCard
+                  label="Удержание 90 дн."
+                  metric={cohort.retained90Pct}
+                />
+                <MetricCard
+                  label="Медиана до визита"
+                  metric={cohort.medianDaysToVisit}
+                />
+                <MetricCard
+                  label="Медиана до оплаты"
+                  metric={cohort.medianDaysToPurchase}
+                />
+              </div>
+              {(cohort.immature30 > 0 || cohort.withoutUnit > 0) && (
+                <p className="mt-2 text-xs text-slate-500">
+                  {cohort.immature30 > 0 && (
+                    <>
+                      Ещё рано оценивать (&lt;30 дн.): {cohort.immature30}
+                      {cohort.immature90 > 0
+                        ? ` · &lt;90 дн.: ${cohort.immature90}`
+                        : ''}
+                    </>
+                  )}
+                  {cohort.immature30 > 0 && cohort.withoutUnit > 0
+                    ? ' · '
+                    : ''}
+                  {cohort.withoutUnit > 0 && (
+                    <>Без структурной единицы: {cohort.withoutUnit}</>
+                  )}
+                </p>
+              )}
+              <div className="card mt-3 overflow-x-auto">
+                <p className="mb-2 text-sm font-medium">Воронка</p>
+                <ul className="space-y-1 text-sm text-slate-300">
+                  {(
+                    [
+                      [
+                        'Зарегистрирован',
+                        cohort.funnel.registered,
+                        cohort.funnel.registered,
+                      ],
+                      [
+                        'Был в зале',
+                        cohort.funnel.visited,
+                        cohort.funnel.registered,
+                      ],
+                      [
+                        'Что-то оплатил',
+                        cohort.funnel.purchasedAny,
+                        cohort.funnel.registered,
+                      ],
+                      [
+                        'Купил абонемент',
+                        cohort.funnel.purchasedMembership,
+                        cohort.funnel.registered,
+                      ],
+                      [
+                        'Второй визит ≤30 дн.',
+                        cohort.funnel.returned30,
+                        cohort.matured30,
+                      ],
+                      [
+                        'Ещё в клубе на 30 дн.',
+                        cohort.funnel.retained30,
+                        cohort.matured30,
+                      ],
+                      [
+                        'Ещё в клубе на 90 дн.',
+                        cohort.funnel.retained90,
+                        cohort.matured90,
+                      ],
+                    ] as const
+                  ).map(([label, n, denom]) => {
+                    const pct =
+                      denom > 0
+                        ? Math.round((n / denom) * 1000) / 10
+                        : 0;
+                    return (
+                      <li key={label}>
+                        <div className="flex justify-between gap-2">
+                          <span>{label}</span>
+                          <span className="tabular-nums text-slate-400">
+                            {n}
+                            {denom > 0 ? ` · ${pct}%` : ''}
+                          </span>
+                        </div>
+                        <div className="mt-1 h-1.5 rounded-full bg-slate-800">
+                          <div
+                            className="h-1.5 rounded-full bg-fitgo-500"
+                            style={{
+                              width: `${Math.min(100, pct)}%`,
+                            }}
+                          />
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+              {cohort.daysToPurchaseBuckets.length > 0 && (
+                <div className="card mt-3">
+                  <p className="mb-2 text-sm font-medium">
+                    Дни до первой оплаты (созревшие ≥30 дн.)
+                  </p>
+                  <ul className="grid grid-cols-2 gap-2 text-sm md:grid-cols-3 lg:grid-cols-6">
+                    {cohort.daysToPurchaseBuckets.map((b) => (
+                      <li
+                        key={b.key}
+                        className="rounded border border-slate-800 px-2 py-1.5"
+                      >
+                        <div className="text-xs text-slate-500">{b.label}</div>
+                        <div className="tabular-nums font-medium">{b.count}</div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {cohort.firstPurchaseBySegment.length > 0 && (
+                <div className="card mt-3">
+                  <p className="mb-2 text-sm font-medium">Первая покупка</p>
+                  <ul className="space-y-1 text-sm text-slate-300">
+                    {cohort.firstPurchaseBySegment.map((s) => (
+                      <li
+                        key={s.segment}
+                        className="flex justify-between gap-2"
+                      >
+                        <span>{s.label}</span>
+                        <span className="tabular-nums text-slate-400">
+                          {s.count}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {(cohort.bySource.length > 0 || cohort.byAuthor.length > 0) && (
+                <div className="mt-3 grid gap-3 md:grid-cols-2">
+                  {cohort.bySource.length > 0 && (
+                    <div className="card">
+                      <p className="mb-2 text-sm font-medium">По источнику</p>
+                      <ul className="max-h-48 space-y-1 overflow-y-auto text-sm">
+                        {cohort.bySource.slice(0, 12).map((s) => (
+                          <li
+                            key={s.key}
+                            className="flex justify-between gap-2 text-slate-300"
+                          >
+                            <span className="truncate">{s.label}</span>
+                            <span className="shrink-0 tabular-nums text-slate-400">
+                              {s.registered} / абн. {s.purchasedMembership}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {cohort.byAuthor.length > 0 && (
+                    <div className="card">
+                      <p className="mb-2 text-sm font-medium">По менеджеру</p>
+                      <ul className="max-h-48 space-y-1 overflow-y-auto text-sm">
+                        {cohort.byAuthor.slice(0, 12).map((s) => (
+                          <li
+                            key={s.key}
+                            className="flex justify-between gap-2 text-slate-300"
+                          >
+                            <span className="truncate">{s.label}</span>
+                            <span className="shrink-0 tabular-nums text-slate-400">
+                              {s.registered} / абн. {s.purchasedMembership}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+              {cohort.callbackList.length > 0 && (
+                <div className="card mt-3 overflow-x-auto">
+                  <p className="mb-2 text-sm font-medium">
+                    Без визита / без покупки
+                    {cohort.callbackTotal > cohort.callbackList.length
+                      ? ` (показаны ${cohort.callbackList.length} из ${cohort.callbackTotal})`
+                      : ` (${cohort.callbackTotal})`}
+                  </p>
+                  <table className="w-full min-w-[520px] text-left text-sm">
+                    <thead className="text-xs text-slate-500">
+                      <tr>
+                        <th className="px-2 py-1 font-medium">Клиент</th>
+                        <th className="px-2 py-1 font-medium">Телефон</th>
+                        <th className="px-2 py-1 font-medium">Рег.</th>
+                        <th className="px-2 py-1 font-medium">Визит</th>
+                        <th className="px-2 py-1 font-medium">Оплата</th>
+                        <th className="px-2 py-1 font-medium">Причина</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {cohort.callbackList.map((row) => (
+                        <tr
+                          key={row.clientExternalId}
+                          className="border-t border-slate-800"
+                        >
+                          <td className="px-2 py-1.5">
+                            {row.name ?? '—'}
+                            {row.duplicatePhone && (
+                              <span
+                                className="ml-1 text-[10px] text-amber-400"
+                                title="Тот же телефон у другой карточки"
+                              >
+                                дубль тел.
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-2 py-1.5 tabular-nums text-slate-400">
+                            {row.phone ?? '—'}
+                          </td>
+                          <td className="px-2 py-1.5 tabular-nums text-slate-400">
+                            {row.registeredAt}
+                          </td>
+                          <td className="px-2 py-1.5 tabular-nums text-slate-400">
+                            {row.firstVisitAt ?? '—'}
+                          </td>
+                          <td className="px-2 py-1.5 tabular-nums text-slate-400">
+                            {row.firstPaidAt ?? '—'}
+                          </td>
+                          <td className="px-2 py-1.5 text-slate-400">
+                            {row.reasons
+                              .map((r) =>
+                                r === 'no_visit'
+                                  ? 'Не был в зале'
+                                  : 'Не купил',
+                              )
+                              .join(' · ')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
       <section>
         <h3 className="mb-2 text-sm font-semibold text-slate-300">

@@ -169,6 +169,11 @@ export interface NomenclatureAnalyticsReport {
 
 export interface ClubAnalyticsMembers {
   active: AnalyticMetric;
+  /**
+   * Legacy field name kept for API stability.
+   * Meaning: first paid membership sale in period (or after >400-day gap).
+   * UI label: «Первый абонемент».
+   */
   newClients: AnalyticMetric;
   renewals: AnalyticMetric;
   renewalRate: AnalyticMetric;
@@ -176,6 +181,71 @@ export interface ClubAnalyticsMembers {
   frozen: AnalyticMetric;
   expiring7: AnalyticMetric;
   expiring30: AnalyticMetric;
+}
+
+/** Cohort from 1C Contragent registration date (not first membership sale). */
+export interface ClubAnalyticsNewClientsCohort {
+  available: boolean;
+  /** Hint when cache empty / endpoint not published. */
+  unavailableHint?: string | null;
+  registered: AnalyticMetric;
+  /** Among matured (≥30d): any paid sale after registration. */
+  purchaseConversionPct: AnalyticMetric;
+  /** Among matured (≥30d): paid membership after registration. */
+  membershipConversionPct: AnalyticMetric;
+  /** Among matured ≥30: still in club at day 30 (visit in last 30d or active membership). */
+  retained30Pct: AnalyticMetric;
+  /** Among matured ≥90: still in club at day 90. */
+  retained90Pct: AnalyticMetric;
+  medianDaysToVisit: AnalyticMetric;
+  medianDaysToPurchase: AnalyticMetric;
+  immature30: number;
+  immature90: number;
+  matured30: number;
+  matured90: number;
+  /** Cards in cohort with empty structural unit. */
+  withoutUnit: number;
+  funnel: {
+    registered: number;
+    visited: number;
+    purchasedAny: number;
+    purchasedMembership: number;
+    /** Second visit ≤30d after first — among matured ≥30. */
+    returned30: number;
+    retained30: number;
+    retained90: number;
+  };
+  daysToPurchaseBuckets: Array<{ key: string; label: string; count: number }>;
+  firstPurchaseBySegment: Array<{
+    segment: string;
+    label: string;
+    count: number;
+  }>;
+  bySource: Array<{
+    key: string;
+    label: string;
+    registered: number;
+    purchasedAny: number;
+    purchasedMembership: number;
+  }>;
+  byAuthor: Array<{
+    key: string;
+    label: string;
+    registered: number;
+    purchasedAny: number;
+    purchasedMembership: number;
+  }>;
+  callbackList: Array<{
+    clientExternalId: string;
+    name: string | null;
+    phone: string | null;
+    registeredAt: string;
+    firstVisitAt: string | null;
+    firstPaidAt: string | null;
+    duplicatePhone: boolean;
+    reasons: Array<'no_purchase' | 'no_visit'>;
+  }>;
+  callbackTotal: number;
 }
 
 export interface ClubAnalyticsVisits {
@@ -246,6 +316,8 @@ export interface ClubAnalyticsReport {
   coverage?: AnalyticsDataCoverage;
   money: ClubAnalyticsMoney;
   members: ClubAnalyticsMembers;
+  /** Registration-date cohort + conversion (null when types older than server). */
+  newClientsCohort?: ClubAnalyticsNewClientsCohort;
   visits: ClubAnalyticsVisits;
   services: ClubAnalyticsServices;
   /** Present only when includePay=true and viewer may see payroll. */

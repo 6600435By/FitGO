@@ -234,6 +234,41 @@ export class FitgoAnalyticsHttpProvider {
   }
 
   /**
+   * Clients registered in 1C (Catalog.Контрагенты) for [from, to].
+   * Requires published Analytics template `/v1/clients/registered`.
+   */
+  async getRegisteredClients(params: {
+    from: string;
+    to: string;
+    clubUnitId?: string;
+  }): Promise<FitgoRegisteredClientsPage | null> {
+    const q = new URLSearchParams({
+      from: params.from,
+      to: params.to,
+    });
+    if (params.clubUnitId?.trim()) {
+      q.set('clubUnitId', params.clubUnitId.trim());
+    }
+    try {
+      const data = await this.request<FitgoRegisteredClientsPage & {
+        error?: string | { message?: string };
+      }>(`/clients/registered?${q.toString()}`, 60_000);
+      if (!data) return null;
+      if (data.error && !data.items?.length) return null;
+      return {
+        from: data.from ?? params.from,
+        to: data.to ?? params.to,
+        dateField: data.dateField,
+        items: Array.isArray(data.items) ? data.items : [],
+        withoutUnit: Number(data.withoutUnit) || 0,
+        total: Number(data.total) || (data.items?.length ?? 0),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Club membership counters (active/frozen/expiring/ended).
    * Requires published Analytics `scope=members`.
    */
@@ -280,6 +315,28 @@ export interface FitgoMembersSummary {
   endedClientIds: string[];
   asOf?: string;
   from?: string;
+}
+
+export interface FitgoRegisteredClientItem {
+  externalId: string;
+  registeredAt: string;
+  clubUnitId?: string;
+  firstName?: string;
+  lastName?: string;
+  phone?: string;
+  source?: string;
+  channel?: string;
+  authorExternalId?: string;
+  authorName?: string;
+}
+
+export interface FitgoRegisteredClientsPage {
+  from: string;
+  to: string;
+  dateField?: string;
+  items: FitgoRegisteredClientItem[];
+  withoutUnit?: number;
+  total?: number;
 }
 
 export interface FitgoInstallmentPayment {

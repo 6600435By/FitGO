@@ -22,6 +22,7 @@ import {
   MEMBERSHIP_LIMITS,
   MembershipSnapshotSyncService,
 } from './membership-snapshot-sync.service';
+import { ClientRegistrationsSyncService } from './client-registrations-sync.service';
 import { MembersSummarySyncService } from './members-summary-sync.service';
 import {
   addMoscowDays,
@@ -100,6 +101,7 @@ export class ClubSyncOrchestrator {
     private readonly specialistDebts: SpecialistDebtSyncService,
     private readonly memberships: MembershipSnapshotSyncService,
     private readonly membersSummary: MembersSummarySyncService,
+    private readonly clientRegistrations: ClientRegistrationsSyncService,
   ) {}
 
   /**
@@ -696,6 +698,26 @@ export class ClubSyncOrchestrator {
             to: today,
           });
           return { rows: r.upserted, from: r.from, to: r.to };
+        });
+
+        await runStep('client_registrations', async () => {
+          const existing = await this.prisma.clubClientRegistration.count({
+            where: { clubId },
+          });
+          const forceBackfill = isFull || existing === 0;
+          const r = await this.clientRegistrations.syncClub(clubId, {
+            forceBackfill,
+          });
+          // Soft skip until Analytics template is published — do not fail the run.
+          return {
+            rows: r.upserted,
+            from: r.from,
+            to: r.to,
+            skipped: r.endpointMissing || undefined,
+            error: r.endpointMissing
+              ? 'GET /v1/clients/registered not published (1C)'
+              : undefined,
+          };
         });
 
         if (isFull) {

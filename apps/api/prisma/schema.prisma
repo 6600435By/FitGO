@@ -576,6 +576,7 @@ model Club {
   clubScheduleSlots    ClubScheduleSlot[]
   clubMembershipSnapshots ClubMembershipSnapshot[]
   clubMembersSummaries ClubMembersSummary[]
+  clubClientRegistrations ClubClientRegistration[]
   trainerPtSales       TrainerPtSale[]
   specialistServiceDebts SpecialistServiceDebt[]
   webkassaReceipts     WebkassaReceipt[]
@@ -3250,6 +3251,32 @@ model ClubMembersSummary {
   club Club @relation(fields: [clubId], references: [id], onDelete: Cascade)
 
   @@unique([clubId, asOfDate])
+  @@index([clubId, syncedAt])
+}
+
+/// Cached 1C Contragent registration (GET /v1/clients/registered).
+/// Not a FitGO User — most new cards have no app account.
+model ClubClientRegistration {
+  id                 String   @id @default(cuid())
+  clubId             String
+  clientExternalId   String
+  registeredAt       DateTime
+  clientName         String?
+  phone              String?
+  clubUnitId         String?
+  source             String?
+  channel            String?
+  authorExternalId   String?
+  authorName         String?
+  syncedAt           DateTime @default(now())
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  club Club @relation(fields: [clubId], references: [id], onDelete: Cascade)
+
+  @@unique([clubId, clientExternalId])
+  @@index([clubId, registeredAt])
+  @@index([clubId, phone])
   @@index([clubId, syncedAt])
 }
 

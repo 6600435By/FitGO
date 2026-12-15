@@ -10,6 +10,7 @@ import { BookingReconcileScheduler } from './booking-reconcile.scheduler';
 import { ClubSyncController } from './club-sync.controller';
 import { ClubSyncOrchestrator } from './club-sync-orchestrator.service';
 import { ClubSyncStatusService } from './club-sync-status.service';
+import { ClientRegistrationsSyncService } from './client-registrations-sync.service';
 import { MembershipSnapshotSyncService } from './membership-snapshot-sync.service';
 import { MembersSummarySyncService } from './members-summary-sync.service';
 import { HourlySyncScheduler } from './hourly-sync-scheduler.service';
@@ -47,6 +48,7 @@ import { PersonalTrainingModule } from '../personal-training/personal-training.m
     SpecialistDebtSyncService,
     MembershipSnapshotSyncService,
     MembersSummarySyncService,
+    ClientRegistrationsSyncService,
     BookingGateway,
     BookingReconcileScheduler,
   ],

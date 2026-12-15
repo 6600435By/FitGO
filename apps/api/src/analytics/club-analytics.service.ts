@@ -8,6 +8,7 @@ import type {
   AnalyticInsight,
   AnalyticsCompareMode,
   ClubAnalyticsMoney,
+  ClubAnalyticsNewClientsCohort,
   ClubAnalyticsReport,
   ClubWorkingHours,
 } from '@fitgo/shared-types';
@@ -62,6 +63,13 @@ import {
   resolveCompareRange,
   weekBuckets,
 } from './analytics-period';
+import {
+  buildNewClientsCohort,
+  conversionPct,
+  type CohortRegistration,
+  type CohortSale,
+  type CohortVisit,
+} from './new-clients-cohort';
 
 const INSTALLMENTS_CACHE_TTL_MS = 15 * 60 * 1000;
 const REPORT_CACHE_TTL_MS = 3 * 60 * 1000;
@@ -200,6 +208,8 @@ export class ClubAnalyticsService {
       fot,
       installments,
       debtSnap,
+      cohortCur,
+      cohortCmp,
     ] = await Promise.all([
       this.moneyBlock(clubId, params.from, params.to, filters),
       this.moneyBlock(clubId, compareFrom, compareTo, filters),
@@ -214,6 +224,8 @@ export class ClubAnalyticsService {
         : Promise.resolve(null),
       this.installmentsSnapshot(clubId),
       this.debtSnapshot(clubId),
+      this.newClientsCohortBlock(clubId, params.from, params.to),
+      this.newClientsCohortBlock(clubId, compareFrom, compareTo),
     ]);
 
     // Wave 2: services DB block + booking-control rankings (PT KPI aligned to
@@ -322,8 +334,8 @@ export class ClubAnalyticsService {
       newClients: metric(membersCur.newClients, membersCmp.newClients, {
         unit: 'count',
         hint: dataSince
-          ? `История продаж с ${dataSince}`
-          : 'Нет кэша продаж',
+          ? `Первый оплаченный абонемент (или после паузы >400 дн.). История с ${dataSince}`
+          : 'Первый оплаченный абонемент — нет кэша продаж',
       }),
       renewals: metric(membersCur.renewals, membersCmp.renewals, {
         unit: 'count',
@@ -493,6 +505,7 @@ export class ClubAnalyticsService {
       },
       money,
       members,
+      newClientsCohort: this.assembleNewClientsCohort(cohortCur, cohortCmp),
       visits,
       services,
       fot,
@@ -909,6 +922,348 @@ export class ClubAnalyticsService {
       expiredInPeriod,
       expiredClients,
       source: 'snapshots' as const,
+    };
+  }
+
+  private assembleNewClientsCohort(
+    cur: Awaited<ReturnType<ClubAnalyticsService['newClientsCohortBlock']>>,
+    cmp: Awaited<ReturnType<ClubAnalyticsService['newClientsCohortBlock']>>,
+  ): ClubAnalyticsNewClientsCohort {
+    const emptyMetric = (unit: 'count' | 'percent') =>
+      metric(0, null, { unit, unavailable: true });
+
+    if (!cur.available) {
+      return {
+        available: false,
+        unavailableHint:
+          cur.unavailableHint ??
+          'Нет выгрузки регистраций — опубликуйте GET /v1/clients/registered',
+        registered: emptyMetric('count'),
+        purchaseConversionPct: emptyMetric('percent'),
+        membershipConversionPct: emptyMetric('percent'),
+        retained30Pct: emptyMetric('percent'),
+        retained90Pct: emptyMetric('percent'),
+        medianDaysToVisit: emptyMetric('count'),
+        medianDaysToPurchase: emptyMetric('count'),
+        immature30: 0,
+        immature90: 0,
+        matured30: 0,
+        matured90: 0,
+        withoutUnit: 0,
+        funnel: {
+          registered: 0,
+          visited: 0,
+          purchasedAny: 0,
+          purchasedMembership: 0,
+          returned30: 0,
+          retained30: 0,
+          retained90: 0,
+        },
+        daysToPurchaseBuckets: [],
+        firstPurchaseBySegment: [],
+        bySource: [],
+        byAuthor: [],
+        callbackList: [],
+        callbackTotal: 0,
+      };
+    }
+
+    const curPurchasePct = conversionPct(
+      cur.cohort.purchasedAnyMatured30,
+      cur.cohort.matured30,
+    );
+    const cmpPurchasePct = cmp.available
+      ? conversionPct(
+          cmp.cohort.purchasedAnyMatured30,
+          cmp.cohort.matured30,
+        )
+      : null;
+    const curMemPct = conversionPct(
+      cur.cohort.purchasedMembershipMatured30,
+      cur.cohort.matured30,
+    );
+    const cmpMemPct = cmp.available
+      ? conversionPct(
+          cmp.cohort.purchasedMembershipMatured30,
+          cmp.cohort.matured30,
+        )
+      : null;
+    const curRet30 = conversionPct(
+      cur.cohort.retained30,
+      cur.cohort.matured30,
+    );
+    const cmpRet30 = cmp.available
+      ? conversionPct(cmp.cohort.retained30, cmp.cohort.matured30)
+      : null;
+    const curRet90 = conversionPct(
+      cur.cohort.retained90,
+      cur.cohort.matured90,
+    );
+    const cmpRet90 = cmp.available
+      ? conversionPct(cmp.cohort.retained90, cmp.cohort.matured90)
+      : null;
+
+    const matureHint =
+      cur.cohort.immature30 > 0
+        ? `Среди созревших (≥30 дн.). Ещё рано: ${cur.cohort.immature30}`
+        : 'Среди созревших (≥30 дн. с регистрации)';
+
+    const withoutHint =
+      cur.cohort.withoutUnit > 0
+        ? `Без структурной единицы в карточке: ${cur.cohort.withoutUnit}`
+        : undefined;
+
+    return {
+      available: true,
+      unavailableHint: null,
+      registered: metric(
+        cur.cohort.registered,
+        cmp.available ? cmp.cohort.registered : null,
+        {
+          unit: 'count',
+          hint: [
+            'По дате регистрации в 1С (карточка контрагента)',
+            withoutHint,
+          ]
+            .filter(Boolean)
+            .join('. '),
+        },
+      ),
+      purchaseConversionPct: metric(curPurchasePct ?? 0, cmpPurchasePct, {
+        unit: 'percent',
+        unavailable: cur.cohort.matured30 === 0,
+        hint: matureHint,
+      }),
+      membershipConversionPct: metric(curMemPct ?? 0, cmpMemPct, {
+        unit: 'percent',
+        unavailable: cur.cohort.matured30 === 0,
+        hint: matureHint,
+      }),
+      retained30Pct: metric(curRet30 ?? 0, cmpRet30, {
+        unit: 'percent',
+        unavailable: cur.cohort.matured30 === 0,
+        hint: 'Визит за 30 дн. до среза или активный абонемент сейчас',
+      }),
+      retained90Pct: metric(curRet90 ?? 0, cmpRet90, {
+        unit: 'percent',
+        unavailable: cur.cohort.matured90 === 0,
+        hint:
+          cur.cohort.immature90 > 0
+            ? `Среди созревших ≥90 дн. Ещё рано: ${cur.cohort.immature90}`
+            : 'Визит за 30 дн. до 90-го дня или активный абонемент сейчас',
+      }),
+      medianDaysToVisit: metric(
+        cur.cohort.medianDaysToVisit ?? 0,
+        cmp.available ? cmp.cohort.medianDaysToVisit : null,
+        {
+          unit: 'count',
+          unavailable: cur.cohort.medianDaysToVisit == null,
+          hint: 'Медиана дней от регистрации до первого прохода',
+        },
+      ),
+      medianDaysToPurchase: metric(
+        cur.cohort.medianDaysToPurchase ?? 0,
+        cmp.available ? cmp.cohort.medianDaysToPurchase : null,
+        {
+          unit: 'count',
+          unavailable: cur.cohort.medianDaysToPurchase == null,
+          hint: 'Медиана дней от регистрации до первой оплаты',
+        },
+      ),
+      immature30: cur.cohort.immature30,
+      immature90: cur.cohort.immature90,
+      matured30: cur.cohort.matured30,
+      matured90: cur.cohort.matured90,
+      withoutUnit: cur.cohort.withoutUnit,
+      funnel: {
+        registered: cur.cohort.registered,
+        visited: cur.cohort.visited,
+        purchasedAny: cur.cohort.purchasedAny,
+        purchasedMembership: cur.cohort.purchasedMembership,
+        returned30: cur.cohort.returned30,
+        retained30: cur.cohort.retained30,
+        retained90: cur.cohort.retained90,
+      },
+      daysToPurchaseBuckets: cur.cohort.daysToPurchaseBuckets,
+      firstPurchaseBySegment: cur.cohort.firstPurchaseBySegment,
+      bySource: cur.cohort.bySource,
+      byAuthor: cur.cohort.byAuthor,
+      callbackList: cur.cohort.callbackList,
+      callbackTotal: cur.cohort.callbackTotal,
+    };
+  }
+
+  private async newClientsCohortBlock(clubId: string, from: string, to: string) {
+    const { start, end } = rangeBounds(from, to);
+    // Observe behavior until today (Minsk), not period end — purchase after
+    // `to` still counts for a cohort registered inside the period.
+    const todayKey = minskParts();
+    const todayIso = `${todayKey.year}-${String(todayKey.month).padStart(2, '0')}-${String(todayKey.day).padStart(2, '0')}`;
+    const asOf = new Date(`${todayIso}T23:59:59.999+03:00`);
+    const observeEnd = asOf > end ? asOf : end;
+
+    const regCount = await this.prisma.clubClientRegistration.count({
+      where: { clubId },
+    });
+    if (regCount === 0) {
+      return {
+        available: false as const,
+        unavailableHint:
+          'Нет выгрузки регистраций — опубликуйте GET /v1/clients/registered и обновите из 1С',
+        cohort: buildNewClientsCohort({
+          registrations: [],
+          sales: [],
+          visits: [],
+          asOf,
+        }),
+      };
+    }
+
+    const registrationsRaw = await this.prisma.clubClientRegistration.findMany({
+      where: {
+        clubId,
+        registeredAt: { gte: start, lte: end },
+      },
+      select: {
+        clientExternalId: true,
+        registeredAt: true,
+        clientName: true,
+        phone: true,
+        source: true,
+        channel: true,
+        authorExternalId: true,
+        authorName: true,
+        clubUnitId: true,
+      },
+    });
+
+    const registrations: CohortRegistration[] = registrationsRaw.map((r) => ({
+      clientExternalId: r.clientExternalId,
+      registeredAt: r.registeredAt,
+      clientName: r.clientName,
+      phone: r.phone,
+      source: r.source,
+      channel: r.channel,
+      authorExternalId: r.authorExternalId,
+      authorName: r.authorName,
+      clubUnitId: r.clubUnitId,
+    }));
+
+    const clientIds = registrations.map((r) => r.clientExternalId);
+    if (clientIds.length === 0) {
+      return {
+        available: true as const,
+        unavailableHint: null as string | null,
+        cohort: buildNewClientsCohort({
+          registrations: [],
+          sales: [],
+          visits: [],
+          asOf,
+        }),
+      };
+    }
+
+    const earliestReg = registrations.reduce(
+      (min, r) => (r.registeredAt < min ? r.registeredAt : min),
+      registrations[0]!.registeredAt,
+    );
+    const earliestDay = earliestReg.toISOString().slice(0, 10);
+
+    const payrollSegs = await loadPayrollSegmentSets(this.config);
+    const [salesRaw, visitsRaw, activeSnaps] = await Promise.all([
+      this.prisma.saleTransaction.findMany({
+        where: {
+          clubId,
+          isActive: true,
+          paidAt: { not: null },
+          amount: { gt: 0 },
+          clientExternalId: { in: clientIds },
+          soldAt: { gte: earliestReg, lte: observeEnd },
+        },
+        select: {
+          clientExternalId: true,
+          soldAt: true,
+          amount: true,
+          productName: true,
+          productExternalId: true,
+          saleType: true,
+        },
+      }),
+      this.prisma.clubHallVisit.findMany({
+        where: {
+          clubId,
+          isActive: true,
+          clientExternalId: { in: clientIds },
+          visitDate: {
+            gte: earliestDay,
+            lte: todayIso,
+          },
+        },
+        select: {
+          clientExternalId: true,
+          visitDate: true,
+          checkIn: true,
+        },
+      }),
+      this.prisma.clubMembershipSnapshot.findMany({
+        where: {
+          clubId,
+          clientExternalId: { in: clientIds },
+          OR: [
+            { status: null },
+            { status: { not: 'EXPIRED' } },
+          ],
+        },
+        select: { clientExternalId: true, status: true },
+      }),
+    ]);
+
+    const sales: CohortSale[] = salesRaw
+      .filter((s): s is typeof s & { clientExternalId: string } =>
+        Boolean(s.clientExternalId),
+      )
+      .map((s) => ({
+        clientExternalId: s.clientExternalId,
+        soldAt: s.soldAt,
+        amount: s.amount,
+        segment: classifyAnalyticsSegment(
+          s.saleType ?? undefined,
+          s.productName,
+          s.productExternalId,
+          payrollSegs,
+        ),
+      }));
+
+    const visits: CohortVisit[] = visitsRaw
+      .filter((v): v is typeof v & { clientExternalId: string } =>
+        Boolean(v.clientExternalId),
+      )
+      .map((v) => ({
+        clientExternalId: v.clientExternalId,
+        visitAt:
+          v.checkIn && !Number.isNaN(v.checkIn.getTime())
+            ? v.checkIn
+            : new Date(`${v.visitDate}T12:00:00+03:00`),
+      }));
+
+    const activeMemberships = activeSnaps
+      .filter((s) => {
+        const st = (s.status ?? '').toUpperCase();
+        return st !== 'EXPIRED';
+      })
+      .map((s) => ({ clientExternalId: s.clientExternalId }));
+
+    return {
+      available: true as const,
+      unavailableHint: null as string | null,
+      cohort: buildNewClientsCohort({
+        registrations,
+        sales,
+        visits,
+        asOf,
+        activeMemberships,
+        callbackLimit: 200,
+      }),
     };
   }
 
