@@ -176,7 +176,11 @@ export default function TrainerGroupJournalPage() {
         <DateField label="С" value={from} onChange={setFrom} />
         <DateField label="По" value={to} onChange={setTo} />
         <PeriodSpinner busy={loading && sessions.length > 0} />
-        <button type="button" className="btn-secondary" onClick={load}>
+        <button
+          type="button"
+          className="btn-secondary"
+          onClick={() => load()}
+        >
           Обновить
         </button>
       </div>
