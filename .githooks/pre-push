@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Block push if Next apps fail the same TypeScript check as `next build`.
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+changed=""
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [[ "$local_sha" == 0000000000000000000000000000000000000000 ]]; then
+    continue
+  fi
+  if [[ "$remote_sha" == 0000000000000000000000000000000000000000 ]]; then
+    range="$local_sha"
+  else
+    range="$remote_sha..$local_sha"
+  fi
+  changed+=$'\n'"$(git diff --name-only "$range" 2>/dev/null || true)"
+done
+
+need_web=0
+need_client=0
+while IFS= read -r f; do
+  [[ -z "$f" ]] && continue
+  case "$f" in
+    apps/web/*|packages/forma-ui/*|packages/shared-types/*)
+      need_web=1
+      ;;
+  esac
+  case "$f" in
+    apps/client-web/*|packages/forma-ui/*|packages/shared-types/*)
+      need_client=1
+      ;;
+  esac
+done <<< "$changed"
+
+if [[ "$need_web" -eq 0 && "$need_client" -eq 0 ]]; then
+  exit 0
+fi
+
+echo "pre-push: TypeScript check (same class of errors as Windows next build)…"
+
+fail=0
+if [[ "$need_web" -eq 1 ]]; then
+  echo "→ @fitgo/web"
+  if ! pnpm --filter @fitgo/web exec tsc --noEmit; then
+    fail=1
+  fi
+fi
+if [[ "$need_client" -eq 1 ]]; then
+  echo "→ @fitgo/client-web"
+  if ! pnpm --filter @fitgo/client-web exec tsc --noEmit; then
+    fail=1
+  fi
+fi
+
+if [[ "$fail" -ne 0 ]]; then
+  echo ""
+  echo "pre-push blocked: fix TypeScript errors above, then push again."
+  echo "Skip only in emergency: git push --no-verify"
+  exit 1
+fi
+
+echo "pre-push: TypeScript OK"
+exit 0

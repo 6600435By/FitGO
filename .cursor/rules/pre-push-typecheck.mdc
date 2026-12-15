@@ -1,0 +1,25 @@
+---
+description: Before git push of staff/client UI, run TypeScript check (Windows next build).
+alwaysApply: true
+---
+
+# Pre-push TypeScript (staff / client UI)
+
+Windows `Update-FitGO-Staff.ps1` / `Update-FitGO-Client.ps1` run `next build`, which typechecks.
+Do **not** rely on esbuild alone before push.
+
+## Before `git push` when these paths changed
+
+- `apps/web/**`, `packages/forma-ui/**`, `packages/shared-types/**` → `pnpm typecheck:web`
+- `apps/client-web/**` (same deps) → `pnpm typecheck:client`
+- Both → `pnpm typecheck:ui`
+
+If typecheck fails, fix and make a new commit; do not push broken UI.
+
+## Footgun
+
+Never pass a function that takes custom opts as `onClick={load}` when `load(opts?: { silent?: boolean })` — use `onClick={() => load()}`. React would pass a MouseEvent; `tsc` / `next build` reject it.
+
+## Hooks
+
+Repo uses `.githooks/pre-push` (via `core.hooksPath`). After clone: `pnpm hooks:install` or `pnpm install` (`prepare`).
