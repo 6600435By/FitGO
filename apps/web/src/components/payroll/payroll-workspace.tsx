@@ -25,6 +25,7 @@ import {
 } from '@/components/payroll/employee-report/sale-links';
 import { PayrollFold } from '@/components/payroll/payroll-fold';
 import { PayrollPayoutsPanel } from '@/components/payroll/payroll-payouts-panel';
+import { RefetchOverlay } from '@/components/ui/refetch-overlay';
 import {
   ALL_PAYSLIP,
   DEFAULT_PAYSLIP,
@@ -984,7 +985,7 @@ export function PayrollWorkspace({ mode }: Props) {
           )}
 
           {summary ? (
-            <>
+            <RefetchOverlay busy={loading} label="Считаем…" className="space-y-4">
               <ReportHeader
                 summary={summary}
                 selected={selected}
@@ -1035,7 +1036,7 @@ export function PayrollWorkspace({ mode }: Props) {
                 onStartEditAdj={startEditAdj}
                 onDeleteAdj={(id) => void deleteAdj(id)}
               />
-            </>
+            </RefetchOverlay>
           ) : null}
 
           {!summary && !loading && (

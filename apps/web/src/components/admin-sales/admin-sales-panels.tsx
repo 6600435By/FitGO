@@ -11,9 +11,13 @@ import type {
   AdminSalesStaffDetailResponse,
 } from '@fitgo/shared-types';
 import { AdminStickyTable } from '@/components/admin/admin-sticky-table';
+import {
+  PeriodSpinner,
+  RefetchOverlay,
+} from '@/components/ui/refetch-overlay';
+import { DateField } from '@/components/ui/date-field';
 import { api } from '@/lib/api';
 import { getToken, getUser } from '@/lib/auth';
-import { DateField } from '@/components/ui/date-field';
 import {
   resolveViewFilters,
   usePersistViewMemory,
@@ -469,6 +473,7 @@ export function AdminMySalesPanel() {
       <div className="card flex flex-wrap items-end gap-3 !p-3">
         <DateField label="С" value={from} onChange={setFrom} />
         <DateField label="По" value={to} onChange={setTo} />
+        <PeriodSpinner busy={loading && !!data} />
         <label className="min-w-[8rem] flex-1 text-sm sm:flex-none">
           <span className="mb-1 block text-slate-400">Вид</span>
           <select
@@ -517,7 +522,7 @@ export function AdminMySalesPanel() {
       {loading && !data ? (
         <p className="text-sm text-slate-500">Загрузка…</p>
       ) : data ? (
-        <>
+        <RefetchOverlay busy={loading} className="space-y-3">
           <TotalsBar
             totals={data.totals}
             attributionLabel={data.attributionLabel}
@@ -525,19 +530,15 @@ export function AdminMySalesPanel() {
             onSegmentClick={onSegmentClick}
           />
           {listOpen ? (
-            loading ? (
-              <p className="text-sm text-slate-500">Загрузка списка…</p>
-            ) : (
-              <LinesTable
-                lines={filterSaleLines(data.lines, clientQuery, externalQuery)}
-              />
-            )
+            <LinesTable
+              lines={filterSaleLines(data.lines, clientQuery, externalQuery)}
+            />
           ) : (
             <p className="text-sm text-slate-500">
               Нажмите сумму, чтобы открыть продажи
             </p>
           )}
-        </>
+        </RefetchOverlay>
       ) : null}
     </div>
   );
@@ -649,9 +650,10 @@ export function SuperAdminSalesPanel() {
         </button>
       </div>
       {syncMsg ? <p className="text-sm text-slate-400">{syncMsg}</p> : null}
-      <div className="card flex flex-wrap gap-3">
+      <div className="card flex flex-wrap items-end gap-3">
         <DateField label="С" value={from} onChange={setFrom} />
         <DateField label="По" value={to} onChange={setTo} />
+        <PeriodSpinner busy={loading && !!data} />
         <label className="text-sm">
           <span className="mb-1 block text-slate-400">Вид</span>
           <select
@@ -697,67 +699,69 @@ export function SuperAdminSalesPanel() {
         <p className="text-sm text-slate-500">Загрузка…</p>
       ) : null}
       {data ? (
-        <AdminStickyTable>
-            <thead className="bg-slate-900/80 text-xs font-medium text-slate-400">
-              <tr>
-                <th className="px-3 py-2">Админ</th>
-                <th className="px-3 py-2 text-right">Абонементы</th>
-                <th className="px-3 py-2 text-right">Массаж</th>
-                <th className="px-3 py-2 text-right">Солярий</th>
-                <th className="px-3 py-2 text-right">Магазин</th>
-                <th className="px-3 py-2 text-right">Неоплачено</th>
-                <th className="px-3 py-2 text-right">К начислению</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.rows.map((row) => (
-                <Fragment key={row.userId}>
-                  <tr
-                    className="cursor-pointer border-t border-slate-800 hover:bg-slate-900/60"
-                    onClick={() => void toggleExpand(row.userId)}
-                  >
-                    <td className="px-3 py-2">
-                      <div className="font-medium">{row.name}</div>
-                      <div className="text-xs text-slate-500">
-                        {row.attributionLabel}
-                      </div>
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      {money(row.membershipPaidMinor)}
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      {money(row.massagePaidMinor)}
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      {money(row.solariumPaidMinor)}
-                    </td>
-                    <td className="px-3 py-2 text-right">
-                      {money(row.shopPaidMinor)}
-                    </td>
-                    <td className="px-3 py-2 text-right text-amber-300">
-                      {money(row.unpaidMinor)}
-                    </td>
-                    <td className="px-3 py-2 text-right text-fitgo-300">
-                      {money(row.accrualTotalMinor)}
-                    </td>
-                  </tr>
-                  {expanded === row.userId && detail?.userId === row.userId ? (
-                    <tr className="bg-slate-950/50">
-                      <td colSpan={7} className="px-3 py-3">
-                        <TotalsBar
-                          totals={detail.totals}
-                          attributionLabel={detail.attributionLabel}
-                        />
-                        <div className="mt-3">
-                          <LinesTable lines={detail.lines} />
+        <RefetchOverlay busy={loading}>
+          <AdminStickyTable>
+              <thead className="bg-slate-900/80 text-xs font-medium text-slate-400">
+                <tr>
+                  <th className="px-3 py-2">Админ</th>
+                  <th className="px-3 py-2 text-right">Абонементы</th>
+                  <th className="px-3 py-2 text-right">Массаж</th>
+                  <th className="px-3 py-2 text-right">Солярий</th>
+                  <th className="px-3 py-2 text-right">Магазин</th>
+                  <th className="px-3 py-2 text-right">Неоплачено</th>
+                  <th className="px-3 py-2 text-right">К начислению</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.rows.map((row) => (
+                  <Fragment key={row.userId}>
+                    <tr
+                      className="cursor-pointer border-t border-slate-800 hover:bg-slate-900/60"
+                      onClick={() => void toggleExpand(row.userId)}
+                    >
+                      <td className="px-3 py-2">
+                        <div className="font-medium">{row.name}</div>
+                        <div className="text-xs text-slate-500">
+                          {row.attributionLabel}
                         </div>
                       </td>
+                      <td className="px-3 py-2 text-right">
+                        {money(row.membershipPaidMinor)}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        {money(row.massagePaidMinor)}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        {money(row.solariumPaidMinor)}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        {money(row.shopPaidMinor)}
+                      </td>
+                      <td className="px-3 py-2 text-right text-amber-300">
+                        {money(row.unpaidMinor)}
+                      </td>
+                      <td className="px-3 py-2 text-right text-fitgo-300">
+                        {money(row.accrualTotalMinor)}
+                      </td>
                     </tr>
-                  ) : null}
-                </Fragment>
-              ))}
-            </tbody>
-        </AdminStickyTable>
+                    {expanded === row.userId && detail?.userId === row.userId ? (
+                      <tr className="bg-slate-950/50">
+                        <td colSpan={7} className="px-3 py-3">
+                          <TotalsBar
+                            totals={detail.totals}
+                            attributionLabel={detail.attributionLabel}
+                          />
+                          <div className="mt-3">
+                            <LinesTable lines={detail.lines} />
+                          </div>
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
+                ))}
+              </tbody>
+          </AdminStickyTable>
+        </RefetchOverlay>
       ) : null}
     </div>
   );

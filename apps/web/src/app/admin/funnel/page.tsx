@@ -12,18 +12,29 @@ interface FunnelStage {
 export default function AdminFunnelPage() {
   const [funnel, setFunnel] = useState<FunnelStage[]>([]);
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const token = getToken();
     if (!token) return;
 
+    setLoading(true);
     api
       .adminFunnel(token)
       .then((data: { funnel: FunnelStage[] }) => setFunnel(data.funnel))
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
   }, []);
 
   if (error) return <p className="text-red-400">{error}</p>;
+
+  if (loading) {
+    return (
+      <div className="flex justify-center py-12">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-fitgo-500 border-t-transparent" />
+      </div>
+    );
+  }
 
   const maxCount = Math.max(...funnel.map((s) => s.count), 1);
 

@@ -10,6 +10,7 @@ import {
   type MembershipWhatIfInput,
 } from '@fitgo/shared-types';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { RefetchOverlay } from '@/components/ui/refetch-overlay';
 import { api } from '@/lib/api';
 import { getToken } from '@/lib/auth';
 import {
@@ -323,7 +324,7 @@ export function ProductDrawer({
         )}
 
         {detail && product && (
-          <div className={`space-y-3 ${loading ? 'opacity-60' : ''}`}>
+          <RefetchOverlay busy={loading} className="space-y-3">
             <Section
               title="Цена"
               right={
@@ -615,7 +616,7 @@ export function ProductDrawer({
                 currency={currency}
               />
             )}
-          </div>
+          </RefetchOverlay>
         )}
       </aside>
     </div>

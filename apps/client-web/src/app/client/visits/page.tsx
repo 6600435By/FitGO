@@ -12,6 +12,10 @@ import { Button } from '@/components/forma/button';
 import { Chip } from '@/components/forma/chip';
 import { EmptyState } from '@/components/forma/empty-state';
 import { PageHeader } from '@/components/forma/page-header';
+import {
+  PeriodSpinner,
+  RefetchOverlay,
+} from '@/components/forma/refetch-overlay';
 import { SkeletonCard } from '@/components/forma/skeleton';
 import { StatTile } from '@/components/forma/stat-tile';
 import { ModuleGate } from '@/components/module-gate';
@@ -72,6 +76,7 @@ export default function ClientVisitsPage() {
 function ClientVisitsPageInner() {
   const [data, setData] = useState<ClientVisitsResponse | null>(null);
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
   const [kind, setKind] = useState<'' | VisitKind>('');
   const [range, setRange] = useState<'90' | '180' | '365'>('365');
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
@@ -82,10 +87,12 @@ function ClientVisitsPageInner() {
     const from = isoDaysAgo(Number(range));
     const to = todayIso();
     setError('');
+    setLoading(true);
     api
       .clientVisits(token, { from, to })
       .then(setData)
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
   }, [range]);
 
   useEffect(() => {
@@ -239,103 +246,106 @@ function ClientVisitsPageInner() {
         subtitle="Зал, группы и персональные — после подтверждения визита"
       />
 
-      <div className="grid grid-cols-3 gap-2">
-        <StatTile label="За месяц" value={monthCount} />
-        <StatTile label="Серия" value={`${streak} дн.`} accent={streak > 0} />
-        <StatTile label="Всего" value={confirmed.length} />
-      </div>
-
-      <div className="card">
-        <p className="mb-3 text-xs font-bold uppercase tracking-[0.14em] text-zinc-500">
-          4 недели
-        </p>
-        <div className="grid grid-cols-7 gap-1.5">
-          {heatDays.map((d) => (
-            <div
-              key={d.key}
-              className={cn(
-                'aspect-square rounded-lg',
-                d.active
-                  ? 'bg-forma-500 shadow-forma-glow'
-                  : 'bg-white/[0.06]',
-              )}
-              title={d.key}
-            />
-          ))}
-        </div>
-      </div>
-
-      <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
+      <div className="-mx-1 flex items-center gap-2 overflow-x-auto px-1 pb-1">
         {(['90', '180', '365'] as const).map((r) => (
           <Chip key={r} active={range === r} onClick={() => setRange(r)}>
             {r === '90' ? '3 мес' : r === '180' ? '6 мес' : 'Год'}
           </Chip>
         ))}
+        <PeriodSpinner busy={loading} />
       </div>
 
       {error ? <p className="text-sm text-amber-300">{error}</p> : null}
 
-      {visibleKindFilters.length > 1 ? (
-        <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
-          {visibleKindFilters.map((f) => (
-            <Chip
-              key={f.value || 'all'}
-              active={kind === f.value}
-              count={f.value ? kindCounts[f.value] : undefined}
-              onClick={() => setKind(f.value)}
-            >
-              {f.label}
-            </Chip>
-          ))}
+      <RefetchOverlay busy={loading} className="space-y-5">
+        <div className="grid grid-cols-3 gap-2">
+          <StatTile label="За месяц" value={monthCount} />
+          <StatTile label="Серия" value={`${streak} дн.`} accent={streak > 0} />
+          <StatTile label="Всего" value={confirmed.length} />
         </div>
-      ) : null}
 
-      {empty ? (
-        <EmptyState
-          title="Нет посещений"
-          description="За выбранный период записей нет"
-        />
-      ) : (
-        <div className="space-y-6">
-          {pending.length > 0 ? (
-            <section className="space-y-3">
-              <h3 className="text-xs font-bold uppercase tracking-[0.16em] text-amber-300">
-                Нужно подтвердить · {pending.length}
-              </h3>
-              <ul className="space-y-2">
-                {pending.map((visit) => (
-                  <VisitRow
-                    key={visit.id}
-                    visit={visit}
-                    tone="pending"
-                    confirmingId={confirmingId}
-                    onSelfConfirm={selfConfirm}
-                  />
-                ))}
-              </ul>
-            </section>
-          ) : null}
-
-          {monthGroups.map((group) => (
-            <section key={group.key} className="space-y-3">
-              <h3 className="text-xs font-bold uppercase tracking-[0.16em] text-zinc-500">
-                {group.label}
-              </h3>
-              <ul className="space-y-2">
-                {group.visits.map((visit) => (
-                  <VisitRow
-                    key={visit.id}
-                    visit={visit}
-                    tone="confirmed"
-                    confirmingId={confirmingId}
-                    onSelfConfirm={selfConfirm}
-                  />
-                ))}
-              </ul>
-            </section>
-          ))}
+        <div className="card">
+          <p className="mb-3 text-xs font-bold uppercase tracking-[0.14em] text-zinc-500">
+            4 недели
+          </p>
+          <div className="grid grid-cols-7 gap-1.5">
+            {heatDays.map((d) => (
+              <div
+                key={d.key}
+                className={cn(
+                  'aspect-square rounded-lg',
+                  d.active
+                    ? 'bg-forma-500 shadow-forma-glow'
+                    : 'bg-white/[0.06]',
+                )}
+                title={d.key}
+              />
+            ))}
+          </div>
         </div>
-      )}
+
+        {visibleKindFilters.length > 1 ? (
+          <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
+            {visibleKindFilters.map((f) => (
+              <Chip
+                key={f.value || 'all'}
+                active={kind === f.value}
+                count={f.value ? kindCounts[f.value] : undefined}
+                onClick={() => setKind(f.value)}
+              >
+                {f.label}
+              </Chip>
+            ))}
+          </div>
+        ) : null}
+
+        {empty ? (
+          <EmptyState
+            title="Нет посещений"
+            description="За выбранный период записей нет"
+          />
+        ) : (
+          <div className="space-y-6">
+            {pending.length > 0 ? (
+              <section className="space-y-3">
+                <h3 className="text-xs font-bold uppercase tracking-[0.16em] text-amber-300">
+                  Нужно подтвердить · {pending.length}
+                </h3>
+                <ul className="space-y-2">
+                  {pending.map((visit) => (
+                    <VisitRow
+                      key={visit.id}
+                      visit={visit}
+                      tone="pending"
+                      confirmingId={confirmingId}
+                      onSelfConfirm={selfConfirm}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
+            {monthGroups.map((group) => (
+              <section key={group.key} className="space-y-3">
+                <h3 className="text-xs font-bold uppercase tracking-[0.16em] text-zinc-500">
+                  {group.label}
+                </h3>
+                <ul className="space-y-2">
+                  {group.visits.map((visit) => (
+                    <VisitRow
+                      key={visit.id}
+                      visit={visit}
+                      tone="confirmed"
+                      confirmingId={confirmingId}
+                      onSelfConfirm={selfConfirm}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ))}
+          </div>
+        )}
+      </RefetchOverlay>
     </div>
   );
 }

@@ -117,6 +117,7 @@ export default function TrainerClientsPage() {
 function TrainerClientsInner() {
   const searchParams = useSearchParams();
   const [clients, setClients] = useState<TrainerClientSummary[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [mode, setMode] = useState<'offline' | 'invite' | 'edit' | null>(null);
   const [editClientId, setEditClientId] = useState<string | null>(null);
@@ -140,10 +141,12 @@ function TrainerClientsInner() {
   const loadClients = useCallback(() => {
     const token = getToken();
     if (!token) return;
+    setLoading(true);
     api
       .trainerClients(token)
       .then(setClients)
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
   }, []);
 
   useEffect(() => {
@@ -576,7 +579,11 @@ function TrainerClientsInner() {
 
       <div className="desktop:grid desktop:grid-cols-[minmax(0,1fr)_minmax(280px,380px)] desktop:items-start desktop:gap-4">
         <div className="min-w-0">
-          {filtered.length === 0 ? (
+          {loading ? (
+            <div className="flex justify-center py-12">
+              <div className="h-8 w-8 animate-spin rounded-full border-2 border-[var(--forma-accent,#ffd000)] border-t-transparent" />
+            </div>
+          ) : filtered.length === 0 ? (
             <div className="card text-center text-slate-400">
               <p>
                 {clients.length === 0

@@ -9,6 +9,10 @@ import type {
   MembershipUtilizationSegment,
 } from '@fitgo/shared-types';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  PeriodSpinner,
+  RefetchOverlay,
+} from '@/components/ui/refetch-overlay';
 import { api } from '@/lib/api';
 import { getToken } from '@/lib/auth';
 import { CatalogTab } from './memberships/catalog-tab';
@@ -198,8 +202,8 @@ export function MembershipEfficiencyPanel({
   }
 
   return (
-    <div className={`space-y-4 ${loading ? 'opacity-60' : ''}`}>
-      {/* Header controls */}
+    <div className="space-y-4">
+      {/* Header controls stay interactive while the body refetches */}
       <div className="card flex flex-wrap items-end gap-3">
         <label className="text-sm">
           <span className="mb-1 block text-slate-400">Базис</span>
@@ -239,6 +243,7 @@ export function MembershipEfficiencyPanel({
             ))}
           </select>
         </label>
+        <PeriodSpinner busy={loading} />
         <DataQualityBadge quality={report.dataQuality} />
         <div className="ml-auto flex flex-wrap gap-2">
           <button
@@ -291,22 +296,26 @@ export function MembershipEfficiencyPanel({
       </div>
 
       {subTab === 'overview' && (
-        <OverviewTab
-          report={report}
-          onOpenProduct={setSelectedProductExternalId}
-          onOpenClients={() => {
-            setSubTab('clients');
-            setSegment('ALL');
-          }}
-        />
+        <RefetchOverlay busy={loading}>
+          <OverviewTab
+            report={report}
+            onOpenProduct={setSelectedProductExternalId}
+            onOpenClients={() => {
+              setSubTab('clients');
+              setSegment('ALL');
+            }}
+          />
+        </RefetchOverlay>
       )}
 
       {subTab === 'catalog' && (
-        <CatalogTab
-          products={report.products}
-          currency={report.currency}
-          onOpenProduct={setSelectedProductExternalId}
-        />
+        <RefetchOverlay busy={loading}>
+          <CatalogTab
+            products={report.products}
+            currency={report.currency}
+            onOpenProduct={setSelectedProductExternalId}
+          />
+        </RefetchOverlay>
       )}
 
       {subTab === 'discounts' && (
@@ -338,7 +347,7 @@ export function MembershipEfficiencyPanel({
             </div>
           )}
           {clients && (
-            <div className={clientsLoading ? 'opacity-60' : ''}>
+            <RefetchOverlay busy={clientsLoading}>
               <ClientsTab
                 report={clients}
                 segment={segment}
@@ -346,7 +355,7 @@ export function MembershipEfficiencyPanel({
                 onOpenProduct={setSelectedProductExternalId}
                 onPage={setClientsPage}
               />
-            </div>
+            </RefetchOverlay>
           )}
         </>
       )}

@@ -10,14 +10,17 @@ export default function AdminAtRiskPage() {
   const [sending, setSending] = useState<string | null>(null);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
 
   const load = () => {
     const token = getToken();
     if (!token) return;
+    setLoading(true);
     api
       .adminAtRisk(token)
       .then(setClients)
-      .catch((err) => setError(err.message));
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
   };
 
   useEffect(() => {
@@ -59,7 +62,11 @@ export default function AdminAtRiskPage() {
         </p>
       )}
 
-      {clients.length === 0 ? (
+      {loading ? (
+        <div className="flex justify-center py-12">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-fitgo-500 border-t-transparent" />
+        </div>
+      ) : clients.length === 0 ? (
         <p className="card py-3 text-sm text-slate-400">Все клиенты активны</p>
       ) : (
         <ul className="card divide-y divide-slate-800 !p-0 overflow-hidden">

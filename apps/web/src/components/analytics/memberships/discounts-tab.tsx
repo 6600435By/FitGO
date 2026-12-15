@@ -5,6 +5,7 @@ import type {
   MembershipEfficiencyBasis,
 } from '@fitgo/shared-types';
 import { useEffect, useRef, useState } from 'react';
+import { RefetchOverlay } from '@/components/ui/refetch-overlay';
 import { api } from '@/lib/api';
 import { getToken } from '@/lib/auth';
 import { errMessage, money, moneyOrDash, num, pct } from './format';
@@ -67,7 +68,7 @@ export function DiscountsTab({
   const wd = data.withoutDiscount;
 
   return (
-    <div className={`space-y-3 ${loading ? 'opacity-60' : ''}`}>
+    <RefetchOverlay busy={loading} className="space-y-3">
       {wd && (
         <div className="card">
           <h3 className="mb-2 font-semibold">Без скидки (для сравнения)</h3>
@@ -138,7 +139,7 @@ export function DiscountsTab({
           </p>
         )}
       </div>
-    </div>
+    </RefetchOverlay>
   );
 }
 

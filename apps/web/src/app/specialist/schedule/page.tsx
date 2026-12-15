@@ -28,6 +28,10 @@ import { SpaWaitlistPanel } from '@/components/spa-board/spa-waitlist-panel';
 import Link from 'next/link';
 import { SpaWaitlistPickDialog } from '@/components/spa-board/spa-waitlist-pick-dialog';
 import { SpaWeekBoard } from '@/components/spa-board/spa-week-board';
+import {
+  PeriodSpinner,
+  RefetchOverlay,
+} from '@/components/ui/refetch-overlay';
 import { api } from '@/lib/api';
 import { getToken, getUser } from '@/lib/auth';
 import { formatDateTime } from '@/lib/utils';
@@ -52,6 +56,7 @@ function SpecialistScheduleInner() {
   const deepLinkBookingId = searchParams.get('booking')?.trim() || '';
   const deepLinkDay = searchParams.get('day')?.trim() || '';
   const [board, setBoard] = useState<SpaBoardResponse | null>(null);
+  const [boardLoading, setBoardLoading] = useState(true);
   const [bookings, setBookings] = useState<SpaBooking[]>([]);
   const [services, setServices] = useState<SpaService[]>([]);
   const [message, setMessage] = useState('');
@@ -176,9 +181,18 @@ function SpecialistScheduleInner() {
   };
 
   useEffect(() => {
-    reload().catch((err) =>
-      setMessage(err instanceof Error ? err.message : 'Ошибка загрузки'),
-    );
+    let cancelled = false;
+    setBoardLoading(true);
+    reload()
+      .catch((err) =>
+        setMessage(err instanceof Error ? err.message : 'Ошибка загрузки'),
+      )
+      .finally(() => {
+        if (!cancelled) setBoardLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [reload]);
 
   /** Deep-link: /specialist/schedule?day=YYYY-MM-DD (from «В журнал»). */
@@ -550,70 +564,73 @@ function SpecialistScheduleInner() {
 
       <div className="flex flex-wrap items-center gap-2">
         <SpaBoardViewToggle view={boardView} onChange={changeBoardView} />
+        <PeriodSpinner busy={boardLoading && !!board} />
       </div>
 
       {board ? (
-        boardView === 'week' || boardView === 'month' ? (
-          <SpaWeekBoard
-            board={board}
-            mode="specialist"
-            viewerSpecialistId={me?.id}
-            day={day}
-            onDayChange={setDay}
-            boardView={boardView}
-            onDayHeaderClick={(d) => {
-              setDay(d);
-              changeBoardView('day');
-            }}
-            onEmptySlotClick={({ specialistId, startAt, endAt, clickAt }) => {
-              if (me?.id && specialistId !== me.id) return;
-              const seed = clickAt ?? startAt;
-              setAssignDefaults({
-                startAt: toDatetimeLocalValue(seed),
-              });
-              setWaitlistPick({
-                specialistId,
-                startAt: startAt.toISOString(),
-                endAt: endAt?.toISOString(),
-                clickAt: clickAt?.toISOString(),
-                title: 'Свободный слот',
-                allowNew: true,
-              });
-            }}
-            onBookingDoubleClick={(b) => {
-              if (!b.busy) setSelectedBooking(b);
-            }}
-            onBookingMove={moveBooking}
-          />
-        ) : (
-          <SpaBoard
-            board={board}
-            mode="specialist"
-            viewerSpecialistId={me?.id}
-            day={day}
-            onDayChange={setDay}
-            onEmptySlotClick={({ specialistId, startAt, endAt, clickAt }) => {
-              if (me?.id && specialistId !== me.id) return;
-              const seed = clickAt ?? startAt;
-              setAssignDefaults({
-                startAt: toDatetimeLocalValue(seed),
-              });
-              setWaitlistPick({
-                specialistId,
-                startAt: startAt.toISOString(),
-                endAt: endAt?.toISOString(),
-                clickAt: clickAt?.toISOString(),
-                title: 'Свободный слот',
-                allowNew: true,
-              });
-            }}
-            onBookingDoubleClick={(b) => {
-              if (!b.busy) setSelectedBooking(b);
-            }}
-            onBookingMove={moveBooking}
-            onEditDayHours={() => setShowDayHours(true)}
-          />
-        )
+        <RefetchOverlay busy={boardLoading}>
+          {boardView === 'week' || boardView === 'month' ? (
+            <SpaWeekBoard
+              board={board}
+              mode="specialist"
+              viewerSpecialistId={me?.id}
+              day={day}
+              onDayChange={setDay}
+              boardView={boardView}
+              onDayHeaderClick={(d) => {
+                setDay(d);
+                changeBoardView('day');
+              }}
+              onEmptySlotClick={({ specialistId, startAt, endAt, clickAt }) => {
+                if (me?.id && specialistId !== me.id) return;
+                const seed = clickAt ?? startAt;
+                setAssignDefaults({
+                  startAt: toDatetimeLocalValue(seed),
+                });
+                setWaitlistPick({
+                  specialistId,
+                  startAt: startAt.toISOString(),
+                  endAt: endAt?.toISOString(),
+                  clickAt: clickAt?.toISOString(),
+                  title: 'Свободный слот',
+                  allowNew: true,
+                });
+              }}
+              onBookingDoubleClick={(b) => {
+                if (!b.busy) setSelectedBooking(b);
+              }}
+              onBookingMove={moveBooking}
+            />
+          ) : (
+            <SpaBoard
+              board={board}
+              mode="specialist"
+              viewerSpecialistId={me?.id}
+              day={day}
+              onDayChange={setDay}
+              onEmptySlotClick={({ specialistId, startAt, endAt, clickAt }) => {
+                if (me?.id && specialistId !== me.id) return;
+                const seed = clickAt ?? startAt;
+                setAssignDefaults({
+                  startAt: toDatetimeLocalValue(seed),
+                });
+                setWaitlistPick({
+                  specialistId,
+                  startAt: startAt.toISOString(),
+                  endAt: endAt?.toISOString(),
+                  clickAt: clickAt?.toISOString(),
+                  title: 'Свободный слот',
+                  allowNew: true,
+                });
+              }}
+              onBookingDoubleClick={(b) => {
+                if (!b.busy) setSelectedBooking(b);
+              }}
+              onBookingMove={moveBooking}
+              onEditDayHours={() => setShowDayHours(true)}
+            />
+          )}
+        </RefetchOverlay>
       ) : (
         <p className="text-sm text-slate-400">Загрузка доски…</p>
       )}

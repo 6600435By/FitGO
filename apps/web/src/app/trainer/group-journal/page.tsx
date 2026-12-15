@@ -2,6 +2,10 @@
 
 import type { GpScheduleEvent } from '@fitgo/shared-types';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  PeriodSpinner,
+  RefetchOverlay,
+} from '@/components/ui/refetch-overlay';
 import { DateField } from '@/components/ui/date-field';
 import { api, type GroupClassSessionDto } from '@/lib/api';
 import { getToken } from '@/lib/auth';
@@ -35,6 +39,7 @@ export default function TrainerGroupJournalPage() {
   const [todayClasses, setTodayClasses] = useState<GpScheduleEvent[]>([]);
   const [active, setActive] = useState<GroupClassSessionDto | null>(null);
   const [message, setMessage] = useState('');
+  const [loading, setLoading] = useState(true);
   const [selectedClassId, setSelectedClassId] = useState('');
   const [openForm, setOpenForm] = useState({
     appointmentId: '',
@@ -44,14 +49,22 @@ export default function TrainerGroupJournalPage() {
     roomTitle: '',
   });
 
-  const load = useCallback(() => {
-    const token = getToken();
-    if (!token) return;
-    api
-      .trainerGroupSessions(token, from, to)
-      .then(setSessions)
-      .catch((e) => setMessage(e.message || 'Ошибка'));
-  }, [from, to]);
+  const load = useCallback(
+    (opts?: { silent?: boolean }) => {
+      const token = getToken();
+      if (!token) return;
+      const silent = opts?.silent === true;
+      if (!silent) setLoading(true);
+      api
+        .trainerGroupSessions(token, from, to)
+        .then(setSessions)
+        .catch((e) => setMessage(e.message || 'Ошибка'))
+        .finally(() => {
+          if (!silent) setLoading(false);
+        });
+    },
+    [from, to],
+  );
 
   useEffect(() => {
     load();
@@ -112,7 +125,7 @@ export default function TrainerGroupJournalPage() {
         roomTitle: openForm.roomTitle.trim() || undefined,
       });
       setActive(s);
-      load();
+      load({ silent: true });
       setMessage('');
     } catch (e) {
       setMessage(e instanceof Error ? e.message : 'Ошибка');
@@ -138,7 +151,7 @@ export default function TrainerGroupJournalPage() {
     try {
       const s = await api.trainerSubmitGroupSession(token, active.id);
       setActive(s);
-      load();
+      load({ silent: true });
       setMessage(
         s.status === 'AUTO_READY'
           ? 'Сдано — зелёный путь, админ не нужен'
@@ -162,6 +175,7 @@ export default function TrainerGroupJournalPage() {
       <div className="flex flex-wrap items-end gap-3">
         <DateField label="С" value={from} onChange={setFrom} />
         <DateField label="По" value={to} onChange={setTo} />
+        <PeriodSpinner busy={loading && sessions.length > 0} />
         <button type="button" className="btn-secondary" onClick={load}>
           Обновить
         </button>
@@ -239,22 +253,30 @@ export default function TrainerGroupJournalPage() {
         </div>
       </div>
 
-      <ul className="space-y-2">
-        {sessions.map((s) => (
-          <li key={s.id}>
-            <button
-              type="button"
-              className={`w-full text-left rounded border p-3 ${bandClass(s.trustBand)}`}
-              onClick={() => openExisting(s.id)}
-            >
-              <span className="font-medium">{s.title}</span>
-              <span className="text-sm text-slate-400 ml-2">
-                {formatDateTime(s.startAt)} · {s.status} · {s.trustBand}
-              </span>
-            </button>
-          </li>
-        ))}
-      </ul>
+      {loading && sessions.length === 0 ? (
+        <div className="flex justify-center py-8">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-fitgo-500 border-t-transparent" />
+        </div>
+      ) : null}
+
+      <RefetchOverlay busy={loading && sessions.length > 0}>
+        <ul className="space-y-2">
+          {sessions.map((s) => (
+            <li key={s.id}>
+              <button
+                type="button"
+                className={`w-full text-left rounded border p-3 ${bandClass(s.trustBand)}`}
+                onClick={() => openExisting(s.id)}
+              >
+                <span className="font-medium">{s.title}</span>
+                <span className="text-sm text-slate-400 ml-2">
+                  {formatDateTime(s.startAt)} · {s.status} · {s.trustBand}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </RefetchOverlay>
 
       {active && (
         <div className={`rounded border p-4 space-y-3 ${bandClass(active.trustBand)}`}>

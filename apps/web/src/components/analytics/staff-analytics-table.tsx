@@ -8,6 +8,7 @@ import type {
 } from '@fitgo/shared-types';
 import Link from 'next/link';
 import { Fragment, useEffect, useMemo, useState } from 'react';
+import { RefetchOverlay } from '@/components/ui/refetch-overlay';
 import { KpiFlagBadge } from './kpi-flag-badge';
 
 const DEPTS: { id: AnalyticsDepartment; label: string }[] = [
@@ -257,7 +258,12 @@ function kpiCells(
         >
           {k.uniqueClients}
         </td>
-        <td className="px-2 py-2 text-right">{k.newClients}</td>
+        <td
+          className="px-2 py-2 text-right"
+          title="Первая ПТ с этим тренером (не регистрация в клубе)"
+        >
+          {k.newClients}
+        </td>
         <td
           className="px-2 py-2 text-right"
           title="Доля новых с платной ПТ за 30 дней"
@@ -577,7 +583,9 @@ export function StaffAnalyticsTable({
             </div>
           )}
           {managerEfficiency && (
-            <ManagerEfficiencyPanel block={managerEfficiency} />
+            <RefetchOverlay busy={!!managerLoading}>
+              <ManagerEfficiencyPanel block={managerEfficiency} />
+            </RefetchOverlay>
           )}
         </>
       )}

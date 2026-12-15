@@ -2,6 +2,10 @@
 
 import type { AppUsageReport } from '@fitgo/shared-types';
 import { useCallback, useEffect, useState } from 'react';
+import {
+  PeriodSpinner,
+  RefetchOverlay,
+} from '@/components/ui/refetch-overlay';
 import { api } from '@/lib/api';
 import { getToken } from '@/lib/auth';
 import { formatDateTime } from '@/lib/utils';
@@ -60,7 +64,7 @@ export default function SuperAdminAppUsagePage() {
         </p>
       </div>
 
-      <div className="flex gap-2">
+      <div className="flex items-center gap-2">
         {([7, 30] as const).map((d) => (
           <button
             key={d}
@@ -75,6 +79,7 @@ export default function SuperAdminAppUsagePage() {
             {d} дней
           </button>
         ))}
+        <PeriodSpinner busy={loading && !!data} />
       </div>
 
       {error ? <p className="text-sm text-red-400">{error}</p> : null}
@@ -85,7 +90,7 @@ export default function SuperAdminAppUsagePage() {
       ) : null}
 
       {data ? (
-        <>
+        <RefetchOverlay busy={loading} className="space-y-4">
           <div className="grid gap-2 sm:grid-cols-3">
             <div className="card !p-3">
               <p className="text-xs text-slate-500">Персонал сейчас</p>
@@ -156,7 +161,7 @@ export default function SuperAdminAppUsagePage() {
           {data.staff.length === 0 ? (
             <p className="text-sm text-slate-400">Нет персонала с входом в приложение</p>
           ) : null}
-        </>
+        </RefetchOverlay>
       ) : null}
     </div>
   );

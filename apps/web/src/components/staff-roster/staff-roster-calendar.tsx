@@ -21,6 +21,10 @@ import {
 import { AnimatedNumber } from '@fitgo/forma-ui';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FormaMonthNav } from '@/components/trainer-shell/forma-month-nav';
+import {
+  PeriodSpinner,
+  RefetchOverlay,
+} from '@/components/ui/refetch-overlay';
 import { api } from '@/lib/api';
 import { getToken } from '@/lib/auth';
 import {
@@ -104,6 +108,7 @@ export function StaffRosterCalendar({
   );
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [message, setMessage] = useState('');
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [dayOpen, setDayOpen] = useState('07:00');
   const [dayClose, setDayClose] = useState('23:00');
@@ -188,7 +193,14 @@ export function StaffRosterCalendar({
   }, [mode, year, month, track, showMotivation]);
 
   useEffect(() => {
-    load();
+    let cancelled = false;
+    setLoading(true);
+    void load().finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [load]);
 
   const shiftByDate = useMemo(() => {
@@ -515,12 +527,13 @@ export function StaffRosterCalendar({
             <button type="button" className="btn-secondary px-3 py-1.5" onClick={nextMonth}>
               →
             </button>
+            <PeriodSpinner busy={loading} />
           </div>
         </header>
       )}
 
       {mode !== 'trainer' && (
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {TRACKS.map((t) => (
             <button
               key={t.id}
@@ -535,6 +548,7 @@ export function StaffRosterCalendar({
               {t.label}
             </button>
           ))}
+          {hideTitle ? <PeriodSpinner busy={loading} /> : null}
         </div>
       )}
 
@@ -551,6 +565,13 @@ export function StaffRosterCalendar({
         </p>
       )}
 
+      {loading && cells.length === 0 ? (
+        <div className="flex justify-center py-12">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-fitgo-500 border-t-transparent" />
+        </div>
+      ) : null}
+
+      <RefetchOverlay busy={loading && cells.length > 0}>
       <div className="overflow-x-auto rounded-xl border border-white/10 bg-slate-900/40 p-3">
         <div className="mb-2 grid grid-cols-7 gap-1 text-center text-xs uppercase tracking-wide text-slate-500">
           {DAY_OF_WEEK_KEYS.map((k) => (
@@ -627,6 +648,7 @@ export function StaffRosterCalendar({
           })}
         </div>
       </div>
+      </RefetchOverlay>
 
       {selectedDate && (() => {
         const win = suggestWindow(selectedDate);

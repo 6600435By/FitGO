@@ -19,6 +19,10 @@ import {
 } from '@fitgo/shared-types';
 import { BookingControlPanel } from '@/components/booking-control/booking-control-panel';
 import { ClubScheduleWeekGrid } from '@/components/club-schedule/club-schedule-week-grid';
+import {
+  PeriodSpinner,
+  RefetchOverlay,
+} from '@/components/ui/refetch-overlay';
 import { DateField } from '@/components/ui/date-field';
 import { api } from '@/lib/api';
 import { getToken, getUser } from '@/lib/auth';
@@ -250,24 +254,28 @@ export function ClubSchedulePage({
     writeUrl(day, next, view);
   };
 
-  const load = useCallback(async () => {
-    const token = getToken();
-    if (!token) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const list = await api.adminClubSchedule(token, apiBase, {
-        from: rangeFrom,
-        to: rangeTo,
-        types,
-      });
-      setEvents(list);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Ошибка загрузки');
-    } finally {
-      setLoading(false);
-    }
-  }, [apiBase, rangeFrom, rangeTo, types, isTrainer]);
+  const load = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const token = getToken();
+      if (!token) return;
+      const silent = opts?.silent === true;
+      if (!silent) setLoading(true);
+      setError(null);
+      try {
+        const list = await api.adminClubSchedule(token, apiBase, {
+          from: rangeFrom,
+          to: rangeTo,
+          types,
+        });
+        setEvents(list);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Ошибка загрузки');
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [apiBase, rangeFrom, rangeTo, types, isTrainer],
+  );
 
   useEffect(() => {
     void load();
@@ -359,6 +367,7 @@ export function ClubSchedulePage({
           >
             ‹
           </button>
+          <PeriodSpinner busy={loading && events.length > 0} />
           <DateField
             value={day}
             min={minDay}
@@ -504,8 +513,11 @@ export function ClubSchedulePage({
           {error}
         </p>
       )}
-      {loading && <p className="text-sm text-slate-500">Загрузка…</p>}
+      {loading && events.length === 0 ? (
+        <p className="text-sm text-slate-500">Загрузка…</p>
+      ) : null}
 
+      <RefetchOverlay busy={loading && events.length > 0}>
       {view === 'day' ? (
         <>
           {!loading && !sorted.length && (
@@ -520,23 +532,22 @@ export function ClubSchedulePage({
           </ul>
         </>
       ) : (
-        !loading && (
-          <ClubScheduleWeekGrid
-            days={week.days}
-            eventsByDay={eventsByDay}
-            anchorDay={day}
-            todayStr={todayStr}
-            isTrainer={isTrainer}
-            onSelectDay={(key) => {
-              setDay(key);
-              writeUrl(key, types, view);
-              scrollToDay(key);
-            }}
-            onOpenEvent={openEvent}
-            dayColumnRefs={daySectionRefs}
-          />
-        )
+        <ClubScheduleWeekGrid
+          days={week.days}
+          eventsByDay={eventsByDay}
+          anchorDay={day}
+          todayStr={todayStr}
+          isTrainer={isTrainer}
+          onSelectDay={(key) => {
+            setDay(key);
+            writeUrl(key, types, view);
+            scrollToDay(key);
+          }}
+          onOpenEvent={openEvent}
+          dayColumnRefs={daySectionRefs}
+        />
       )}
+      </RefetchOverlay>
 
       {openSession ? (
         <BookingControlPanel
@@ -581,7 +592,7 @@ export function ClubSchedulePage({
           }
           onDetailClose={() => {
             setOpenSession(null);
-            void load();
+            void load({ silent: true });
           }}
         />
       ) : null}

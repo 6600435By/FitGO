@@ -12,6 +12,7 @@ import {
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RefetchOverlay } from '@/components/ui/refetch-overlay';
 import { DateField } from '@/components/ui/date-field';
 import { api } from '@/lib/api';
 import { getToken, getUser } from '@/lib/auth';
@@ -811,7 +812,7 @@ export function PtTimesheetStatsPanel({
       )}
 
       {focusSummary && report && (
-        <>
+        <RefetchOverlay busy={loading} label="Считаю…" className="space-y-4">
           <section className="space-y-2">
             <h2 className="text-sm font-medium text-slate-300">
               Сводка
@@ -1066,7 +1067,7 @@ export function PtTimesheetStatsPanel({
               </div>
             ))}
           </section>
-        </>
+        </RefetchOverlay>
       )}
     </div>
   );

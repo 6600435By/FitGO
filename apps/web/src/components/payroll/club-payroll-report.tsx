@@ -11,6 +11,7 @@ import { LayoutGrid } from 'lucide-react';
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { PayrollFold } from '@/components/payroll/payroll-fold';
+import { RefetchOverlay } from '@/components/ui/refetch-overlay';
 import { DateField } from '@/components/ui/date-field';
 import { api } from '@/lib/api';
 import { getToken, getUser } from '@/lib/auth';
@@ -760,7 +761,7 @@ export function ClubPayrollReportPanel({
           )}
 
           {pictureTotals && report && (
-            <div className="space-y-3">
+            <RefetchOverlay busy={loading} label="Считаем…" className="space-y-3">
               <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
                 {(
                   [
@@ -989,7 +990,7 @@ export function ClubPayrollReportPanel({
                   </span>
                 </p>
               </div>
-            </div>
+            </RefetchOverlay>
           )}
     </PayrollFold>
   );

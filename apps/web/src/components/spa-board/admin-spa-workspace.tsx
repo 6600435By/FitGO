@@ -34,6 +34,10 @@ import { SpaDayHoursDialog } from '@/components/spa-board/spa-day-hours-dialog';
 import { SpaWaitlistPanel } from '@/components/spa-board/spa-waitlist-panel';
 import { SpaWaitlistPickDialog } from '@/components/spa-board/spa-waitlist-pick-dialog';
 import { SpaWeekBoard } from '@/components/spa-board/spa-week-board';
+import {
+  PeriodSpinner,
+  RefetchOverlay,
+} from '@/components/ui/refetch-overlay';
 import { api } from '@/lib/api';
 import { getToken, getUser } from '@/lib/auth';
 import { formatDateTime } from '@/lib/utils';
@@ -101,6 +105,7 @@ function AdminSpaWorkspaceInner() {
   const [specialists, setSpecialists] = useState<SpaSpecialistSummary[]>([]);
   const [bookings, setBookings] = useState<SpaBooking[]>([]);
   const [board, setBoard] = useState<SpaBoardResponse | null>(null);
+  const [boardLoading, setBoardLoading] = useState(true);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [day, setDay] = useState(() => {
@@ -319,9 +324,18 @@ function AdminSpaWorkspaceInner() {
   };
 
   useEffect(() => {
-    reload().catch((err) =>
-      setMessage(err instanceof Error ? err.message : 'Ошибка загрузки'),
-    );
+    let cancelled = false;
+    setBoardLoading(true);
+    reload()
+      .catch((err) =>
+        setMessage(err instanceof Error ? err.message : 'Ошибка загрузки'),
+      )
+      .finally(() => {
+        if (!cancelled) setBoardLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [reload]);
 
   useEffect(() => {
@@ -1116,10 +1130,12 @@ function AdminSpaWorkspaceInner() {
 
           <div className="flex flex-wrap items-center gap-2">
             <SpaBoardViewToggle view={boardView} onChange={changeBoardView} />
+            <PeriodSpinner busy={boardLoading && !!board} />
           </div>
 
           {board ? (
-            boardView === 'week' || boardView === 'month' ? (
+            <RefetchOverlay busy={boardLoading}>
+            {boardView === 'week' || boardView === 'month' ? (
               <SpaWeekBoard
                 board={board}
                 mode="admin"
@@ -1183,7 +1199,8 @@ function AdminSpaWorkspaceInner() {
                   setShowDayHours(true);
                 }}
               />
-            )
+            )}
+            </RefetchOverlay>
           ) : (
             <p className="text-sm text-slate-400">Загрузка доски…</p>
           )}

@@ -11,9 +11,13 @@ import type {
 import { UserRole } from '@fitgo/shared-types';
 import { AdminStickyTable } from '@/components/admin/admin-sticky-table';
 import { SaleDetailDrawer } from '@/components/admin-sales/sale-detail-drawer';
+import {
+  PeriodSpinner,
+  RefetchOverlay,
+} from '@/components/ui/refetch-overlay';
+import { DateField } from '@/components/ui/date-field';
 import { api } from '@/lib/api';
 import { getToken, getUser } from '@/lib/auth';
-import { DateField } from '@/components/ui/date-field';
 import {
   hasExplicitQuery,
   resolveViewFilters,
@@ -846,6 +850,7 @@ export function ClubRevenuePanel() {
             onChange={setTo}
             className="w-[10.75rem]"
           />
+          <PeriodSpinner busy={loading && !!data} />
         </div>
         <label className="min-w-0 text-sm">
           <span className="mb-1 block h-4 text-slate-400">Сотрудник</span>
@@ -948,91 +953,90 @@ export function ClubRevenuePanel() {
         <p className="text-xs text-slate-500">{data.hint}</p>
       ) : null}
       {data ? (
-        <SummaryCards
-          data={data}
-          filterKey={filterKey}
-          onFilter={applyFilter}
-          onAddManual={(kind) => void addManual(kind)}
-          onDeleteManual={(id) => void deleteManual(id)}
-        />
-      ) : null}
-
-      {data ? (
-        <AdminStickyTable>
-            <thead className="bg-slate-900/80 text-xs font-medium text-slate-400">
-              <tr>
-                <th className="px-3 py-2">Дата</th>
-                <th className="px-3 py-2">Клиент</th>
-                <th className="px-3 py-2">Операция</th>
-                <th className="px-3 py-2">Товар</th>
-                <th className="px-3 py-2">Сотрудник</th>
-                <th className="px-3 py-2">Оплата</th>
-                <th className="px-3 py-2 text-right">Сумма</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.lines.length === 0 ? (
+        <RefetchOverlay busy={loading} className="space-y-4">
+          <SummaryCards
+            data={data}
+            filterKey={filterKey}
+            onFilter={applyFilter}
+            onAddManual={(kind) => void addManual(kind)}
+            onDeleteManual={(id) => void deleteManual(id)}
+          />
+          <AdminStickyTable>
+              <thead className="bg-slate-900/80 text-xs font-medium text-slate-400">
                 <tr>
-                  <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
-                    Нет строк за период
-                  </td>
+                  <th className="px-3 py-2">Дата</th>
+                  <th className="px-3 py-2">Клиент</th>
+                  <th className="px-3 py-2">Операция</th>
+                  <th className="px-3 py-2">Товар</th>
+                  <th className="px-3 py-2">Сотрудник</th>
+                  <th className="px-3 py-2">Оплата</th>
+                  <th className="px-3 py-2 text-right">Сумма</th>
                 </tr>
-              ) : (
-                data.lines.map((line) => {
-                  const amt = amountForLine(line);
-                  return (
-                    <tr
-                      key={line.id}
-                      className="cursor-pointer border-t border-slate-800/80 hover:bg-slate-900/60"
-                      onClick={() => void openDetail(line.id)}
-                    >
-                      <td className="whitespace-nowrap px-3 py-2 text-slate-400">
-                        {fmtDate(line.occurredAt)}
-                      </td>
-                      <td className="px-3 py-2">{line.clientName ?? '—'}</td>
-                      <td className="px-3 py-2">
-                        <span
-                          className={
-                            line.operationType === 'unpaid'
-                              ? 'text-amber-300'
-                              : line.operationType === 'refund' ||
-                                  line.operationType === 'personal_burn'
-                                ? 'text-rose-300'
-                                : ''
-                          }
-                        >
-                          {line.statusLabel}
-                        </span>
-                      </td>
-                      <td className="max-w-[14rem] truncate px-3 py-2 text-slate-300">
-                        {line.productName ?? '—'}
-                      </td>
-                      <td className="px-3 py-2 text-slate-400">
-                        {line.employeeExternalId === SYSTEM_EMPLOYEE_ID ||
-                        line.employeeName === '1С' ? (
-                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-xs font-medium text-fitgo-300">
-                            1С
-                          </span>
-                        ) : (
-                          employeeLabel(line.employeeName, line.employeeExternalId)
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-slate-400">
-                        {paymentLabel(line.paymentMethod)}
-                      </td>
-                      <td
-                        className={`px-3 py-2 text-right font-medium ${
-                          amt < 0 ? 'text-rose-300' : ''
-                        }`}
+              </thead>
+              <tbody>
+                {data.lines.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
+                      Нет строк за период
+                    </td>
+                  </tr>
+                ) : (
+                  data.lines.map((line) => {
+                    const amt = amountForLine(line);
+                    return (
+                      <tr
+                        key={line.id}
+                        className="cursor-pointer border-t border-slate-800/80 hover:bg-slate-900/60"
+                        onClick={() => void openDetail(line.id)}
                       >
-                        {money(amt)}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-        </AdminStickyTable>
+                        <td className="whitespace-nowrap px-3 py-2 text-slate-400">
+                          {fmtDate(line.occurredAt)}
+                        </td>
+                        <td className="px-3 py-2">{line.clientName ?? '—'}</td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={
+                              line.operationType === 'unpaid'
+                                ? 'text-amber-300'
+                                : line.operationType === 'refund' ||
+                                    line.operationType === 'personal_burn'
+                                  ? 'text-rose-300'
+                                  : ''
+                            }
+                          >
+                            {line.statusLabel}
+                          </span>
+                        </td>
+                        <td className="max-w-[14rem] truncate px-3 py-2 text-slate-300">
+                          {line.productName ?? '—'}
+                        </td>
+                        <td className="px-3 py-2 text-slate-400">
+                          {line.employeeExternalId === SYSTEM_EMPLOYEE_ID ||
+                          line.employeeName === '1С' ? (
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-xs font-medium text-fitgo-300">
+                              1С
+                            </span>
+                          ) : (
+                            employeeLabel(line.employeeName, line.employeeExternalId)
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-slate-400">
+                          {paymentLabel(line.paymentMethod)}
+                        </td>
+                        <td
+                          className={`px-3 py-2 text-right font-medium ${
+                            amt < 0 ? 'text-rose-300' : ''
+                          }`}
+                        >
+                          {money(amt)}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+          </AdminStickyTable>
+        </RefetchOverlay>
       ) : null}
 
       {detail ? (

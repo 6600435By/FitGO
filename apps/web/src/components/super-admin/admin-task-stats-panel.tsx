@@ -16,6 +16,10 @@ import {
 } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { MetricCard } from '@/components/analytics/metric-card';
+import {
+  PeriodSpinner,
+  RefetchOverlay,
+} from '@/components/ui/refetch-overlay';
 import { DateField } from '@/components/ui/date-field';
 import { api } from '@/lib/api';
 import { getToken } from '@/lib/auth';
@@ -201,7 +205,8 @@ export function AdminTaskStatsPanel() {
           value={to}
           onChange={(v) => setParams({ to: v })}
         />
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap items-center gap-1">
+          <PeriodSpinner busy={loading && !!report} />
           <button type="button" className="btn-secondary text-xs" onClick={setToday}>
             Сегодня
           </button>
@@ -234,7 +239,7 @@ export function AdminTaskStatsPanel() {
       {loading && !report && <p className="text-slate-400">Загрузка…</p>}
 
       {report && (
-        <>
+        <RefetchOverlay busy={loading} className="space-y-4">
           <section className="space-y-2">
             <h2 className="text-sm font-semibold text-slate-300">Сейчас</h2>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -496,7 +501,7 @@ export function AdminTaskStatsPanel() {
               <p className="text-slate-500">Нет админов в клубе</p>
             )}
           </section>
-        </>
+        </RefetchOverlay>
       )}
     </div>
   );

@@ -17,6 +17,7 @@ import {
 } from '@/components/booking-control/booking-control-panel';
 import { MotivationBreakdownList } from '@/components/payroll/motivation-breakdown-list';
 import { TrustBandDot } from '@/components/payroll/trust-band-dot';
+import { RefetchOverlay } from '@/components/ui/refetch-overlay';
 import { DateField } from '@/components/ui/date-field';
 import { api } from '@/lib/api';
 import { getToken, getUser } from '@/lib/auth';
@@ -649,7 +650,12 @@ export function SelfPayrollView({ role, formaSkin = false }: Props) {
       ) : null}
 
       {summary ? (
-        <>
+        <RefetchOverlay
+          busy={loading}
+          label="Считаем…"
+          tone={formaSkin ? 'forma' : 'fitgo'}
+          className="space-y-4"
+        >
           <section className="card space-y-3">
             <div>
               <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
@@ -1269,7 +1275,7 @@ export function SelfPayrollView({ role, formaSkin = false }: Props) {
               </ul>
             ) : null}
           </section>
-        </>
+        </RefetchOverlay>
       ) : null}
 
       {peekSession ? (

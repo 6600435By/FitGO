@@ -25,6 +25,10 @@ import {
 } from '@/components/analytics/pay-visibility-toggle';
 import { StaffAnalyticsTable } from '@/components/analytics/staff-analytics-table';
 import { DateField } from '@/components/ui/date-field';
+import {
+  PeriodSpinner,
+  RefetchOverlay,
+} from '@/components/ui/refetch-overlay';
 import { api } from '@/lib/api';
 import { getToken, getUser } from '@/lib/auth';
 import { hasExplicitQuery } from '@/lib/use-view-memory';
@@ -350,8 +354,8 @@ function AnalyticsInner() {
             }
             return;
           }
-          // Keep previous table visible while refetching a new period.
-          if (!staffAllRef.current) setLoading(true);
+          // Keep previous table visible; RefetchOverlay shows the busy state.
+          setLoading(true);
           const data = await api.analyticsStaff(token, {
             from,
             to,
@@ -538,7 +542,19 @@ function AnalyticsInner() {
             </select>
           </label>
         )}
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap items-center gap-1 self-end pb-1">
+          <PeriodSpinner
+            busy={
+              loading &&
+              tab !== 'memberships' &&
+              !!(
+                (tab === 'club' && club) ||
+                (tab === 'staff' && staffView) ||
+                (tab === 'nomenclature' && nomenclature) ||
+                (tab === 'market' && market)
+              )
+            }
+          />
           <button
             type="button"
             className="btn-secondary text-xs"
@@ -660,28 +676,28 @@ function AnalyticsInner() {
       )}
 
       {tab === 'club' && club && (
-        <div className={loading ? 'opacity-60 pointer-events-none' : undefined}>
+        <RefetchOverlay busy={loading}>
           <ClubAnalyticsPanel
             report={club}
             showPay={showPay}
             onFilterSegment={(segment) => setParams({ segment })}
           />
-        </div>
+        </RefetchOverlay>
       )}
 
       {tab === 'nomenclature' && nomenclature && (
-        <div className={loading ? 'opacity-60 pointer-events-none' : undefined}>
+        <RefetchOverlay busy={loading}>
           <NomenclatureAnalyticsPanel
             report={nomenclature}
             onPickSegment={(segment) => setParams({ segment })}
             onPickProduct={(product) => setParams({ product })}
             onPickEmployee={(employee) => setParams({ employee })}
           />
-        </div>
+        </RefetchOverlay>
       )}
 
       {tab === 'market' && market && (
-        <div className={loading ? 'opacity-60 pointer-events-none' : undefined}>
+        <RefetchOverlay busy={loading}>
           <MarketPricingPanel
             report={market}
             onReload={() => {
@@ -700,11 +716,11 @@ function AnalyticsInner() {
               Топ продаж магазина → Номенклатура
             </button>
           </p>
-        </div>
+        </RefetchOverlay>
       )}
 
       {tab === 'staff' && staffView && (
-        <div className={loading ? 'opacity-60 pointer-events-none' : undefined}>
+        <RefetchOverlay busy={loading}>
           <StaffAnalyticsTable
             report={staffView}
             department={department}
@@ -722,7 +738,7 @@ function AnalyticsInner() {
               managerLoading
             }
           />
-        </div>
+        </RefetchOverlay>
       )}
     </div>
   );
