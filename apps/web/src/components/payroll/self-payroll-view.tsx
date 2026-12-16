@@ -15,6 +15,10 @@ import {
   BookingControlPanel,
   type BookingControlApi,
 } from '@/components/booking-control/booking-control-panel';
+import {
+  filterUnitsByKind,
+  isReformerWorkUnit,
+} from '@/components/payroll/employee-report/work-unit-status';
 import { MotivationBreakdownList } from '@/components/payroll/motivation-breakdown-list';
 import { TrustBandDot } from '@/components/payroll/trust-band-dot';
 import { RefetchOverlay } from '@/components/ui/refetch-overlay';
@@ -38,6 +42,14 @@ import {
 } from '@/lib/view-memory';
 import { downloadExcel } from '@/lib/download-table';
 import { formatDateTime } from '@/lib/utils';
+
+type SessionKindFilter = 'all' | 'GROUP' | 'REFORMER' | 'PT';
+
+function sessionKindBadge(u: WorkUnit): string {
+  if (isReformerWorkUnit(u)) return 'Реформер';
+  if (u.kind === 'PT') return 'ПТ';
+  return 'ГП';
+}
 
 function createSpecialistBookingControlApi(): BookingControlApi {
   return {
@@ -229,6 +241,8 @@ export function SelfPayrollView({ role, formaSkin = false }: Props) {
   const [payoutsOpen, setPayoutsOpen] = useState(false);
   const [unitsOpen, setUnitsOpen] = useState(false);
   const [groupOpen, setGroupOpen] = useState(false);
+  const [sessionKindFilter, setSessionKindFilter] =
+    useState<SessionKindFilter>('all');
   const [peekSession, setPeekSession] = useState<{
     sessionKey: string;
     from: string;
@@ -358,14 +372,12 @@ export function SelfPayrollView({ role, formaSkin = false }: Props) {
     ? summary.totalMinor - totalPaidFactMinor + carryInMinor
     : 0;
 
-  /** Confirmed GROUP + reformer-hall / personal reformer PT for the sessions list. */
+  /** Confirmed GROUP + club/reformer PT that count toward payroll. */
   const trustedSessionUnits: WorkUnit[] = useMemo(
     () =>
       (summary?.workUnits ?? []).filter((u) => {
         if (!u.payrollTrusted) return false;
-        if (u.kind === 'GROUP') return true;
-        if (u.kind !== 'PT') return false;
-        return Boolean(u.isReformerPersonal || u.roomKey === 'REFORMER');
+        return u.kind === 'GROUP' || u.kind === 'PT';
       }),
     [summary?.workUnits],
   );
@@ -383,13 +395,63 @@ export function SelfPayrollView({ role, formaSkin = false }: Props) {
   }, [advance, slice, trustedSessionUnits]);
 
   const displayedGroupUnits = useMemo(
-    () => displayedSessionUnits.filter((u) => u.kind === 'GROUP'),
+    () => filterUnitsByKind(displayedSessionUnits, 'GROUP'),
     [displayedSessionUnits],
   );
-  const displayedReformerPtUnits = useMemo(
-    () => displayedSessionUnits.filter((u) => u.kind === 'PT'),
+  const displayedReformerUnits = useMemo(
+    () => filterUnitsByKind(displayedSessionUnits, 'REFORMER'),
     [displayedSessionUnits],
   );
+  const displayedPtUnits = useMemo(
+    () => filterUnitsByKind(displayedSessionUnits, 'PT'),
+    [displayedSessionUnits],
+  );
+
+  const filteredSessionUnits = useMemo(() => {
+    if (sessionKindFilter === 'all') return displayedSessionUnits;
+    return filterUnitsByKind(displayedSessionUnits, sessionKindFilter);
+  }, [displayedSessionUnits, sessionKindFilter]);
+
+  const sessionKindOptions = useMemo(() => {
+    const options: { id: SessionKindFilter; label: string; count: number }[] =
+      [];
+    if (displayedGroupUnits.length > 0) {
+      options.push({
+        id: 'GROUP',
+        label: 'Группы',
+        count: displayedGroupUnits.length,
+      });
+    }
+    if (displayedReformerUnits.length > 0) {
+      options.push({
+        id: 'REFORMER',
+        label: 'Реформеры',
+        count: displayedReformerUnits.length,
+      });
+    }
+    if (displayedPtUnits.length > 0) {
+      options.push({
+        id: 'PT',
+        label: 'ПТ',
+        count: displayedPtUnits.length,
+      });
+    }
+    return options;
+  }, [
+    displayedGroupUnits.length,
+    displayedPtUnits.length,
+    displayedReformerUnits.length,
+  ]);
+
+  const showSessionKindChips = sessionKindOptions.length > 1;
+
+  useEffect(() => {
+    if (sessionKindFilter === 'all') return;
+    if (!sessionKindOptions.some((o) => o.id === sessionKindFilter)) {
+      setSessionKindFilter('all');
+    }
+  }, [sessionKindFilter, sessionKindOptions]);
+
   const sessionEarnSum = useMemo(
     () =>
       displayedSessionUnits.reduce((s, u) => s + (u.earnMinor ?? 0), 0),
@@ -409,15 +471,21 @@ export function SelfPayrollView({ role, formaSkin = false }: Props) {
     }
     if (displayedGroupUnits.length > 0) {
       let g = `${displayedGroupUnits.length} групповых`;
-      if (groupStats && slice !== 'firstHalf') {
-        g += ` · ср. ${groupStats.avgPeople.toLocaleString('ru-RU', {
+      if (slice !== 'firstHalf') {
+        const avgPeople =
+          displayedGroupUnits.reduce((s, u) => s + (u.quantity ?? 0), 0) /
+          displayedGroupUnits.length;
+        g += ` · ср. ${avgPeople.toLocaleString('ru-RU', {
           maximumFractionDigits: 1,
         })} чел.`;
       }
       parts.push(g);
     }
-    if (displayedReformerPtUnits.length > 0) {
-      parts.push(`${displayedReformerPtUnits.length} инд. реформер`);
+    if (displayedReformerUnits.length > 0) {
+      parts.push(`${displayedReformerUnits.length} реформеров`);
+    }
+    if (displayedPtUnits.length > 0) {
+      parts.push(`${displayedPtUnits.length} ПТ`);
     }
     if (!displayedSessionUnits.length) {
       parts.push(
@@ -435,10 +503,10 @@ export function SelfPayrollView({ role, formaSkin = false }: Props) {
   }, [
     advance,
     currency,
-    displayedGroupUnits.length,
-    displayedReformerPtUnits.length,
+    displayedGroupUnits,
+    displayedPtUnits.length,
+    displayedReformerUnits.length,
     displayedSessionUnits.length,
-    groupStats,
     sessionEarnSum,
     showWaveTags,
     slice,
@@ -1087,89 +1155,124 @@ export function SelfPayrollView({ role, formaSkin = false }: Props) {
                 </span>
               </button>
               {groupOpen ? (
-                <ul className="max-h-72 space-y-1.5 overflow-y-auto border-t border-slate-800 pt-2 text-sm">
-                  {displayedSessionUnits.length === 0 ? (
-                    <li className="text-slate-500">
-                      {advance?.eligible &&
-                      !advance.accruesFromSessions &&
-                      slice === 'firstHalf'
-                        ? 'Аванс — фиксированная сумма на карту; занятия учитываются в расчёте 15-го'
-                        : 'Нет подтверждённых занятий за период'}
-                    </li>
-                  ) : (
-                    displayedSessionUnits.map((u) => (
-                      <li
-                        key={u.id}
-                        className="flex justify-between gap-2 border-b border-slate-900/80 py-1.5"
+                <div className="space-y-2 border-t border-slate-800 pt-2">
+                  {showSessionKindChips ? (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className={
+                          sessionKindFilter === 'all'
+                            ? 'btn-primary text-xs'
+                            : 'btn-secondary text-xs'
+                        }
+                        onClick={() => setSessionKindFilter('all')}
                       >
-                        <span className="min-w-0 flex-1">
-                          <span className="text-slate-500">
-                            {formatDateTime(u.occurredAt).slice(0, 10)}
-                          </span>{' '}
-                          ·{' '}
-                          <span className="text-slate-500">
-                            {u.kind === 'PT' ? 'ПТ' : 'ГП'}
-                          </span>{' '}
-                          · {workUnitLabel(u)}
-                          {u.roomTitle ? (
+                        Все · {displayedSessionUnits.length}
+                      </button>
+                      {sessionKindOptions.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={
+                            sessionKindFilter === opt.id
+                              ? 'btn-primary text-xs'
+                              : 'btn-secondary text-xs'
+                          }
+                          onClick={() => setSessionKindFilter(opt.id)}
+                        >
+                          {opt.label} · {opt.count}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                  <ul className="max-h-72 space-y-1.5 overflow-y-auto text-sm">
+                    {displayedSessionUnits.length === 0 ? (
+                      <li className="text-slate-500">
+                        {advance?.eligible &&
+                        !advance.accruesFromSessions &&
+                        slice === 'firstHalf'
+                          ? 'Аванс — фиксированная сумма на карту; занятия учитываются в расчёте 15-го'
+                          : 'Нет подтверждённых занятий за период'}
+                      </li>
+                    ) : filteredSessionUnits.length === 0 ? (
+                      <li className="text-slate-500">
+                        Нет занятий выбранного типа
+                      </li>
+                    ) : (
+                      filteredSessionUnits.map((u) => (
+                        <li
+                          key={u.id}
+                          className="flex justify-between gap-2 border-b border-slate-900/80 py-1.5"
+                        >
+                          <span className="min-w-0 flex-1">
                             <span className="text-slate-500">
-                              {' '}
-                              · {u.roomTitle}
-                            </span>
-                          ) : null}
-                          {showWaveTags ? (
-                            <PayWaveBadge wave={u.payWave} />
-                          ) : null}
-                          {u.sessionKey ? (
-                            <button
-                              type="button"
-                              className="ml-1 text-[11px] text-sky-300 hover:underline"
-                              onClick={() =>
-                                setPeekSession({
-                                  sessionKey: u.sessionKey!,
-                                  from: u.occurredAt.slice(0, 10),
-                                  to: u.occurredAt.slice(0, 10),
-                                })
-                              }
-                            >
-                              контроль
-                            </button>
-                          ) : null}
-                        </span>
-                        <span className="flex shrink-0 items-start gap-2 text-right tabular-nums text-slate-300">
-                          <TrustBandDot
-                            trustBand={u.trustBand}
-                            trustHints={u.trustHints}
-                          />
-                          <span>
-                            {u.earnMinor != null && u.earnMinor > 0 ? (
-                              <span className="block text-emerald-300">
-                                {money(u.earnMinor, currency)}
+                              {formatDateTime(u.occurredAt).slice(0, 10)}
+                            </span>{' '}
+                            ·{' '}
+                            <span className="text-slate-500">
+                              {sessionKindBadge(u)}
+                            </span>{' '}
+                            · {workUnitLabel(u)}
+                            {u.roomTitle ? (
+                              <span className="text-slate-500">
+                                {' '}
+                                · {u.roomTitle}
                               </span>
                             ) : null}
-                            <span
-                              className={
-                                u.earnMinor != null && u.earnMinor > 0
-                                  ? 'text-[11px] text-slate-500'
-                                  : undefined
-                              }
-                            >
-                              {u.isPaidVisitGroup &&
-                              u.priceMinor != null &&
-                              u.ratePercent != null
-                                ? `${money(u.priceMinor, currency)} × ${u.ratePercent}%`
-                                : u.kind === 'PT'
-                                  ? u.priceMinor != null
-                                    ? money(u.priceMinor, currency)
-                                    : '1'
-                                  : `пришло ${u.quantity}`}
+                            {showWaveTags ? (
+                              <PayWaveBadge wave={u.payWave} />
+                            ) : null}
+                            {u.sessionKey ? (
+                              <button
+                                type="button"
+                                className="ml-1 text-[11px] text-sky-300 hover:underline"
+                                onClick={() =>
+                                  setPeekSession({
+                                    sessionKey: u.sessionKey!,
+                                    from: u.occurredAt.slice(0, 10),
+                                    to: u.occurredAt.slice(0, 10),
+                                  })
+                                }
+                              >
+                                контроль
+                              </button>
+                            ) : null}
+                          </span>
+                          <span className="flex shrink-0 items-start gap-2 text-right tabular-nums text-slate-300">
+                            <TrustBandDot
+                              trustBand={u.trustBand}
+                              trustHints={u.trustHints}
+                            />
+                            <span>
+                              {u.earnMinor != null && u.earnMinor > 0 ? (
+                                <span className="block text-emerald-300">
+                                  {money(u.earnMinor, currency)}
+                                </span>
+                              ) : null}
+                              <span
+                                className={
+                                  u.earnMinor != null && u.earnMinor > 0
+                                    ? 'text-[11px] text-slate-500'
+                                    : undefined
+                                }
+                              >
+                                {u.isPaidVisitGroup &&
+                                u.priceMinor != null &&
+                                u.ratePercent != null
+                                  ? `${money(u.priceMinor, currency)} × ${u.ratePercent}%`
+                                  : u.kind === 'PT'
+                                    ? u.priceMinor != null
+                                      ? money(u.priceMinor, currency)
+                                      : '1'
+                                    : `пришло ${u.quantity}`}
+                              </span>
                             </span>
                           </span>
-                        </span>
-                      </li>
-                    ))
-                  )}
-                </ul>
+                        </li>
+                      ))
+                    )}
+                  </ul>
+                </div>
               ) : null}
             </section>
           ) : null}
