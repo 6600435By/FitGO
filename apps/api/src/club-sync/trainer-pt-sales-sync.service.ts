@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
+import { isPaidVisitGroupSession } from '@fitgo/shared-types';
 import {
   overlayPtSaleDebtFromRevenue,
   saleDocumentIdFromPtExternalId,
@@ -145,6 +146,8 @@ export class TrainerPtSalesSyncService {
     );
 
     for (const row of rows) {
+      // «Делай тело» — GROUP paid-visit ladder, not TrainerPtSale / ptsale.
+      if (isPaidVisitGroupSession({ title: row.serviceName })) continue;
       // Prefer sale-line key (docRef); client UUID in externalId collapses rows.
       // Keep Integration UUID in saleDocumentId before the docRef swap.
       const saleDocumentId =

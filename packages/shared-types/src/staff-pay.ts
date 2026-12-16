@@ -393,6 +393,49 @@ export function isAsdGroupSession(input: {
   return /асд/i.test(title);
 }
 
+/**
+ * Group class paid like PT % of each attended client's one-shot sale
+ * (e.g. «Делай тело»), not hall attendee×room tiers.
+ * UUIDs optional; title match is the primary club rule.
+ */
+export const PAID_VISIT_GROUP_SERVICE_IDS = [] as const;
+
+/** 1C `Строка(Основание)` for Document.Продажа → "Продажа 3896 от 15.12.2026". */
+const ONE_SHOT_SALE_BASIS_RE =
+  /^продажа\s+\d+(\s+от\s+\d{1,2}\.\d{1,2}\.\d{2,4})?/i;
+
+/** Roster payment basis is a one-shot Document.Продажа (not membership/pack). */
+export function isOneShotSalePaymentBasis(
+  basis: string | null | undefined,
+): boolean {
+  const s = (basis ?? '').trim();
+  if (!s) return false;
+  return ONE_SHOT_SALE_BASIS_RE.test(s);
+}
+
+/** Match paid-visit group (Делай тело) by nomenclature UUID or title. */
+export function isPaidVisitGroupSession(input: {
+  serviceExternalId?: string | null;
+  title?: string | null;
+}): boolean {
+  if (
+    serviceExternalIdInList(
+      input.serviceExternalId,
+      PAID_VISIT_GROUP_SERVICE_IDS,
+    )
+  ) {
+    return true;
+  }
+  const title = (input.title ?? '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!title) return false;
+  // «Делай тело» / «Делай тело (Тренажерный зал)» — not gym-floor open visit alone.
+  return /делай\s*тело/.test(title);
+}
+
 /** SPA AllSports биоимпеданс — fixed spaPartnerRateMinor. */
 export function isSpaAllSportsBioimpedance(input: {
   serviceExternalId?: string | null;
@@ -923,6 +966,46 @@ export function resolvePtPercent(
     if (sessionCountInMonth >= t.minSessions) pct = t.percent;
   }
   return pct;
+}
+
+/**
+ * Earn for a paid-visit group unit: sum of attended one-shot sales × PT ladder %.
+ * Does not count toward PT volume; `priceMinor` is the sale base (not × quantity).
+ */
+export function resolvePaidVisitGroupEarnMinor(input: {
+  priceMinor: number | null | undefined;
+  ptSessionCountInMonth: number;
+  tiers?: PtPercentTier[] | null;
+}): { earnMinor: number; ratePercent: number } {
+  const price = Math.max(0, Math.round(Number(input.priceMinor) || 0));
+  const pct = resolvePtPercent(
+    input.ptSessionCountInMonth,
+    input.tiers?.length ? input.tiers : DEFAULT_PT_TIERS,
+  );
+  if (price <= 0 || pct <= 0) return { earnMinor: 0, ratePercent: pct };
+  return { earnMinor: Math.round((price * pct) / 100), ratePercent: pct };
+}
+
+/**
+ * Sum of unit prices for attended roster rows with a one-shot «Продажа N» basis.
+ * Membership / pack / no-show contribute 0. Missing prices stay 0 (caller may
+ * fill from ClubRevenue).
+ */
+export function sumPaidVisitGroupSaleBaseMinor(
+  members: ReadonlyArray<{
+    attendance?: string | null;
+    paymentBasis?: string | null;
+    unitPriceMinor?: number | null;
+  }>,
+): number {
+  let sum = 0;
+  for (const m of members) {
+    if ((m.attendance ?? '').toUpperCase() !== 'ATTENDED') continue;
+    if (!isOneShotSalePaymentBasis(m.paymentBasis)) continue;
+    const p = Math.round(Number(m.unitPriceMinor) || 0);
+    if (p > 0) sum += p;
+  }
+  return sum;
 }
 
 /**

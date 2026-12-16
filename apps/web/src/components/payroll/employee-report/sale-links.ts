@@ -137,7 +137,7 @@ export function pickSaleLinesForUnit(
 }
 
 export function unitCostLabel(u: WorkUnit, currency: string): string {
-  if (u.kind !== 'SPA' && u.kind !== 'PT') return '—';
+  if (u.kind !== 'SPA' && u.kind !== 'PT' && !u.isPaidVisitGroup) return '—';
   if (u.priceMinor == null || u.priceMinor <= 0) return '—';
   return `${(u.priceMinor / 100).toFixed(2)}\u00a0${currency}`;
 }

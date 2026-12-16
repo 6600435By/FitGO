@@ -10,6 +10,7 @@ import {
   allPaySlices,
   advanceHalfRange,
   DEFAULT_GROUP_RATE_TIERS,
+  DEFAULT_PT_TIERS,
   DEFAULT_REFORMER_RATE_TIERS,
   monthSettlementRange,
   payProfileForAdvanceHalf,
@@ -25,6 +26,8 @@ import {
   isComplimentarySessionTitle,
   classifyPtSessionOrigin,
   isMultiVisitPackSale,
+  isOneShotSalePaymentBasis,
+  isPaidVisitGroupSession,
   isPtAllSportsSession,
   extractPackDateIsoFromBasis,
   isPlaceholderClassEmployeeName,
@@ -35,6 +38,7 @@ import {
   resolveGroupRoomKey,
   resolveGroupSessionRateMinor,
   resolvePackageUnitPriceMinor,
+  resolvePaidVisitGroupEarnMinor,
   resolvePtPercent,
   sliceForTrack,
   TRAINER_GROUP_TRACK,
@@ -2037,6 +2041,8 @@ export class PayrollService {
         continue;
       // Massage / SPA one-shots are paid via SPA scheme, not PT%.
       if (isSpaLikeSessionTitle(sale.serviceName)) continue;
+      // «Делай тело» etc. — paid via GROUP paid-visit ladder, not ptsale.
+      if (isPaidVisitGroupSession({ title: sale.serviceName })) continue;
 
       const aliases = ptDocIdAliases({
         externalId: sale.externalId,
@@ -2183,6 +2189,10 @@ export class PayrollService {
           serviceExternalId,
           title: s.title,
         }),
+        isPaidVisitGroup: isPaidVisitGroupSession({
+          serviceExternalId,
+          title: s.title,
+        }),
       });
     }
 
@@ -2226,9 +2236,15 @@ export class PayrollService {
             serviceExternalId,
             title: o.title,
           }),
+          isPaidVisitGroup: isPaidVisitGroupSession({
+            serviceExternalId,
+            title: o.title,
+          }),
         });
       }
     }
+
+    await this.enrichPaidVisitGroupUnits(clubId, units, groups);
 
     // Open / excluded remarks hold payroll; GROUP needs dual approval
     const uniqueRemarkKeys = [...new Set(remarkKeys)];
@@ -2982,7 +2998,17 @@ export class PayrollService {
       trainerGroupsSet: performer.trainerGroupsSet,
     });
 
-    const workUnits = await this.listWorkUnits(clubId, performerId, from, to);
+    const workUnitsRaw = await this.listWorkUnits(
+      clubId,
+      performerId,
+      from,
+      to,
+    );
+    // Paid-visit groups (Делай тело) settle on the 15th with PT ladder — not in
+    // the 25th advance wave (advance profile also strips PT/CLUB slices).
+    const workUnits = opts?.forAdvanceHalf
+      ? workUnitsRaw.filter((u) => !u.isPaidVisitGroup)
+      : workUnitsRaw;
 
     // Same «На контроле» count as Booking Control for this performer/period
     // (unpaid / not-in-1C / journal / remarks / overdue approval) — not only
@@ -6190,10 +6216,213 @@ export class PayrollService {
     u: WorkUnit,
     opts: { gp: boolean; spa: boolean; tech: boolean },
   ): boolean {
+    // Paid-visit groups (Делай тело) settle on the 15th with PT ladder %.
+    if (u.isPaidVisitGroup) return false;
     if (u.kind === 'GROUP' && u.roomKey !== 'REFORMER' && opts.gp) return true;
     if (u.kind === 'SPA' && opts.spa) return true;
     if (u.kind === 'SHIFT' && opts.tech) return true;
     return false;
+  }
+
+  /**
+   * Fill `priceMinor` on paid-visit GROUP units from Onex roster one-shot sales,
+   * with ClubRevenue fallback by packageDocId when unitPriceMinor is missing.
+   */
+  private async enrichPaidVisitGroupUnits(
+    clubId: string,
+    units: WorkUnit[],
+    journalGroups: Array<{ id: string; appointmentId: string }>,
+  ): Promise<void> {
+    const targets = units.filter(
+      (u) => u.kind === 'GROUP' && u.isPaidVisitGroup,
+    );
+    if (!targets.length) return;
+
+    const journalApptById = new Map(
+      journalGroups.map((g) => [g.id, g.appointmentId]),
+    );
+    const onexIds = new Set<string>();
+    const apptIds = new Set<string>();
+    for (const u of targets) {
+      if (String(u.id).startsWith('onex:') && u.sessionId) {
+        onexIds.add(u.sessionId);
+      } else if (u.sessionId) {
+        const appt = journalApptById.get(u.sessionId);
+        if (appt) apptIds.add(appt);
+      }
+    }
+
+    if (!onexIds.size && !apptIds.size) {
+      for (const u of targets) {
+        u.trustHints = [
+          ...(u.trustHints ?? []),
+          'Нет состава 1С для суммы продаж',
+        ];
+      }
+      return;
+    }
+    const onexSessions = await this.prisma.onexClassSession.findMany({
+      where: {
+        clubId,
+        OR: [
+          ...(onexIds.size ? [{ id: { in: [...onexIds] } }] : []),
+          ...(apptIds.size ? [{ externalId: { in: [...apptIds] } }] : []),
+        ],
+      },
+      include: {
+        members: {
+          select: {
+            attendance: true,
+            paymentBasis: true,
+            unitPriceMinor: true,
+            packageDocId: true,
+          },
+        },
+      },
+    });
+    if (!onexSessions.length) {
+      for (const u of targets) {
+        u.trustHints = [
+          ...(u.trustHints ?? []),
+          'Нет состава 1С для суммы продаж',
+        ];
+      }
+      return;
+    }
+
+    const byId = new Map(onexSessions.map((s) => [s.id, s]));
+    const byAppt = new Map(onexSessions.map((s) => [s.externalId, s]));
+
+    type MemberRow = {
+      attendance: string;
+      paymentBasis: string | null;
+      unitPriceMinor: number | null;
+      packageDocId: string | null;
+    };
+    const needRevenueDocs = new Set<string>();
+    const memberBags = new Map<string, MemberRow[]>();
+
+    for (const u of targets) {
+      const session = String(u.id).startsWith('onex:')
+        ? byId.get(u.sessionId ?? '')
+        : byAppt.get(journalApptById.get(u.sessionId ?? '') ?? '');
+      if (!session) {
+        u.trustHints = [
+          ...(u.trustHints ?? []),
+          'Нет состава 1С для суммы продаж',
+        ];
+        continue;
+      }
+      const members = session.members as MemberRow[];
+      memberBags.set(u.id, members);
+      for (const m of members) {
+        if ((m.attendance ?? '').toUpperCase() !== 'ATTENDED') continue;
+        if (!isOneShotSalePaymentBasis(m.paymentBasis)) continue;
+        // Always resolve ClubRevenue for one-shot docs — even when unitPriceMinor
+        // is set — so unpaid debt is excluded from the % base.
+        const doc = (m.packageDocId ?? '').trim().toLowerCase();
+        if (doc) needRevenueDocs.add(doc);
+      }
+    }
+
+    const revenueByDoc = new Map<
+      string,
+      { amountMinor: number; unpaid: boolean }
+    >();
+    if (needRevenueDocs.size) {
+      const docs = [...needRevenueDocs];
+      const rows = await this.prisma.clubRevenueEntry.findMany({
+        where: {
+          clubId,
+          isActive: true,
+          OR: [{ documentId: { in: docs } }, { externalId: { in: docs } }],
+        },
+        select: {
+          documentId: true,
+          externalId: true,
+          operationType: true,
+          amount: true,
+          saleAmount: true,
+          paidAmount: true,
+          cash: true,
+          card: true,
+          cashless: true,
+          personalAccount: true,
+        },
+      });
+      for (const e of rows) {
+        const keys = [
+          (e.documentId ?? '').trim().toLowerCase(),
+          (e.externalId ?? '').trim().toLowerCase().split(/[:#]/)[0] ?? '',
+        ].filter(Boolean);
+        const op = (e.operationType ?? '').toLowerCase();
+        const unpaid = op === 'unpaid' || op === 'debt_writeoff';
+        const paid = clubRevenueHasPaidMoney(e) && !unpaid;
+        const major =
+          (Number(e.paidAmount) || 0) > 0.01
+            ? Number(e.paidAmount)
+            : (Number(e.amount) || 0) > 0.01
+              ? Number(e.amount)
+              : Number(e.saleAmount) || 0;
+        const amountMinor = Math.round(major * 100);
+        for (const k of keys) {
+          if (!needRevenueDocs.has(k)) continue;
+          const prev = revenueByDoc.get(k);
+          if (paid && amountMinor > 0) {
+            revenueByDoc.set(k, { amountMinor, unpaid: false });
+          } else if (unpaid && !(prev && !prev.unpaid)) {
+            revenueByDoc.set(k, { amountMinor: 0, unpaid: true });
+          }
+        }
+      }
+    }
+
+    for (const u of targets) {
+      const members = memberBags.get(u.id);
+      if (!members) continue;
+      let base = 0;
+      let missingSale = 0;
+      let unpaidSale = 0;
+      let saleExternalId: string | undefined;
+      for (const m of members) {
+        if ((m.attendance ?? '').toUpperCase() !== 'ATTENDED') continue;
+        if (!isOneShotSalePaymentBasis(m.paymentBasis)) continue;
+        const doc = (m.packageDocId ?? '').trim().toLowerCase();
+        const rev = doc ? revenueByDoc.get(doc) : undefined;
+        if (rev?.unpaid) {
+          unpaidSale += 1;
+          continue;
+        }
+        let p = Math.round(Number(m.unitPriceMinor) || 0);
+        if (p <= 0 && rev && rev.amountMinor > 0) {
+          p = rev.amountMinor;
+        }
+        if (p > 0) {
+          base += p;
+          if (doc) saleExternalId = saleExternalId ?? doc;
+        } else {
+          missingSale += 1;
+        }
+      }
+      u.priceMinor = base > 0 ? base : 0;
+      if (saleExternalId) u.saleExternalId = saleExternalId;
+      const hints: string[] = [...(u.trustHints ?? [])];
+      if (missingSale > 0) {
+        hints.push(
+          missingSale === 1
+            ? 'Нет суммы продажи'
+            : `Нет суммы продажи (${missingSale})`,
+        );
+      }
+      if (unpaidSale > 0) {
+        hints.push(
+          unpaidSale === 1
+            ? 'Продажа в долге — не в базе %'
+            : `Продажи в долге (${unpaidSale}) — не в базе %`,
+        );
+      }
+      if (hints.length) u.trustHints = hints;
+    }
   }
 
   /**
@@ -6544,21 +6773,23 @@ export class PayrollService {
       },
       orderBy: { occurredAt: 'asc' },
     });
-    const fromPt: TrainerPtSaleRow[] = rows.map((r) => ({
-      externalId: r.externalId,
-      saleDocumentId:
-        r.saleDocumentId ??
-        saleDocumentIdFromPtExternalId(r.externalId) ??
-        undefined,
-      clientName: r.clientName ?? undefined,
-      serviceName: r.serviceName ?? undefined,
-      occurredAt: r.occurredAt.toISOString(),
-      amount: r.amount,
-      employeeCode: r.employeeCode ?? undefined,
-      employeeName: r.employeeName ?? undefined,
-      docRef: r.docRef ?? undefined,
-      paymentStatus: r.paymentStatus ?? undefined,
-    }));
+    const fromPt: TrainerPtSaleRow[] = rows
+      .filter((r) => !isPaidVisitGroupSession({ title: r.serviceName }))
+      .map((r) => ({
+        externalId: r.externalId,
+        saleDocumentId:
+          r.saleDocumentId ??
+          saleDocumentIdFromPtExternalId(r.externalId) ??
+          undefined,
+        clientName: r.clientName ?? undefined,
+        serviceName: r.serviceName ?? undefined,
+        occurredAt: r.occurredAt.toISOString(),
+        amount: r.amount,
+        employeeCode: r.employeeCode ?? undefined,
+        employeeName: r.employeeName ?? undefined,
+        docRef: r.docRef ?? undefined,
+        paymentStatus: r.paymentStatus ?? undefined,
+      }));
     // Analytics cash sales: Исполнитель → performer*. Merge so motivation
     // works even if /trainer-pt-sales is stale.
     const fromRevenue = await loadTrainerPtSalesFromRevenue(
@@ -6813,6 +7044,33 @@ export class PayrollService {
   }
 
   /**
+   * PT ladder for paid-visit groups.
+   * With staff/club slice — that trainer's tiers × real PT volume.
+   * Without — club default tiers and volume 0 (first step, usually 50%).
+   */
+  private paidVisitGroupLadder(
+    profile: StaffPayProfile | undefined,
+    ptMonthCount: number,
+  ): {
+    tiers: { minSessions: number; percent: number }[];
+    ptSessionCountInMonth: number;
+  } {
+    const ptSlice = allPaySlices(profile).find(
+      (s) => s.track === 'PT' || s.track === 'CLUB',
+    );
+    if (ptSlice?.ptPercentTiers?.length) {
+      return {
+        tiers: ptSlice.ptPercentTiers,
+        ptSessionCountInMonth: ptMonthCount,
+      };
+    }
+    return {
+      tiers: DEFAULT_PT_TIERS.map((t) => ({ ...t })),
+      ptSessionCountInMonth: 0,
+    };
+  }
+
+  /**
    * Fill earnMinor / ratePercent on PT+SPA+GROUP lines for the payroll table.
    * Mirrors calcMotivationFromProfile (and legacy rates) per unit.
    * Annotates untrusted rows too (display); totals still use payrollTrusted only.
@@ -6855,6 +7113,15 @@ export class PayrollService {
         .map((s) => s.ptAllSportsRateMinor ?? 0),
     );
     const paidPtAllSportsIds = new Set<string>();
+    const isPtLadderUnit = (u: WorkUnit) => {
+      if (u.kind !== 'PT' || u.isPtAllSports) return false;
+      if (hasReformerScheme && u.isReformerPersonal) return false;
+      if (hasReformerScheme && u.roomKey === 'REFORMER') return false;
+      if (u.roomKey === 'REFORMER' && u.isReformerPersonal) return false;
+      return true;
+    };
+    const ptMonthCount = trusted.filter((u) => isPtLadderUnit(u)).length;
+    const paidVisitLadder = this.paidVisitGroupLadder(profile, ptMonthCount);
 
     if (asdRateMinor > 0) {
       for (const u of units) {
@@ -6874,10 +7141,24 @@ export class PayrollService {
       }
     }
 
+    for (const u of units) {
+      if (u.kind !== 'GROUP' || !u.isPaidVisitGroup || u.isAsd) continue;
+      const earned = resolvePaidVisitGroupEarnMinor({
+        priceMinor: u.priceMinor,
+        ptSessionCountInMonth: paidVisitLadder.ptSessionCountInMonth,
+        tiers: paidVisitLadder.tiers,
+      });
+      if (earned.earnMinor > 0 || (u.priceMinor ?? 0) > 0) {
+        u.ratePercent = earned.ratePercent;
+        u.earnMinor = earned.earnMinor;
+      }
+    }
+
     for (const slice of slices) {
       if (slice.track === 'GROUP_TRAINER') {
         for (const u of units.filter((x) => x.kind === 'GROUP')) {
           if (u.isAsd) continue;
+          if (u.isPaidVisitGroup) continue;
           if (u.roomKey === 'REFORMER') continue;
           const hasTiers = (slice.groupRateTiers?.length ?? 0) > 0;
           let pay = 0;
@@ -7113,9 +7394,19 @@ export class PayrollService {
         total += ptAllSportsRate;
       }
 
+      if (u.kind === 'GROUP' && u.isPaidVisitGroup && !u.isAsd) {
+        const ladder = this.paidVisitGroupLadder(profile, ptMonthCount);
+        total += resolvePaidVisitGroupEarnMinor({
+          priceMinor: u.priceMinor,
+          ptSessionCountInMonth: ladder.ptSessionCountInMonth,
+          tiers: ladder.tiers,
+        }).earnMinor;
+      }
+
       for (const slice of slices) {
         if (slice.track === 'GROUP_TRAINER' && u.kind === 'GROUP') {
           if (u.isAsd) continue;
+          if (u.isPaidVisitGroup) continue;
           if (u.roomKey === 'REFORMER') continue;
           const hasTiers = (slice.groupRateTiers?.length ?? 0) > 0;
           if (hasTiers || u.roomKey) {
@@ -7266,9 +7557,22 @@ export class PayrollService {
         u.earnMinor = ptAllSportsRate;
       }
 
+      if (u.kind === 'GROUP' && u.isPaidVisitGroup && !u.isAsd) {
+        const ladder = this.paidVisitGroupLadder(profile, ptMonthCount);
+        const earned = resolvePaidVisitGroupEarnMinor({
+          priceMinor: u.priceMinor,
+          ptSessionCountInMonth: ladder.ptSessionCountInMonth,
+          tiers: ladder.tiers,
+        });
+        if (earned.earnMinor > 0 || (u.priceMinor ?? 0) > 0) {
+          u.ratePercent = earned.ratePercent;
+          u.earnMinor = earned.earnMinor;
+        }
+      }
+
       for (const slice of slices) {
         if (slice.track === 'GROUP_TRAINER' && u.kind === 'GROUP') {
-          if (u.isAsd || u.roomKey === 'REFORMER') continue;
+          if (u.isAsd || u.isPaidVisitGroup || u.roomKey === 'REFORMER') continue;
           const hasTiers = (slice.groupRateTiers?.length ?? 0) > 0;
           let pay = 0;
           if (hasTiers || u.roomKey) {
@@ -7398,6 +7702,24 @@ export class PayrollService {
       }
     }
 
+    const isPtLadderUnit = (u: WorkUnit) => {
+      if (u.kind !== 'PT' || u.isPtAllSports) return false;
+      if (hasReformerScheme && u.isReformerPersonal) return false;
+      if (hasReformerScheme && u.roomKey === 'REFORMER') return false;
+      if (u.roomKey === 'REFORMER' && u.isReformerPersonal) return false;
+      return true;
+    };
+    const ptMonthCount = trusted.filter((u) => isPtLadderUnit(u)).length;
+    const paidVisitLadder = this.paidVisitGroupLadder(profile, ptMonthCount);
+    for (const u of trusted) {
+      if (u.kind !== 'GROUP' || !u.isPaidVisitGroup || u.isAsd) continue;
+      total += resolvePaidVisitGroupEarnMinor({
+        priceMinor: u.priceMinor,
+        ptSessionCountInMonth: paidVisitLadder.ptSessionCountInMonth,
+        tiers: paidVisitLadder.tiers,
+      }).earnMinor;
+    }
+
     for (const slice of slices) {
       if (
         (slice.track === 'ADMIN' || slice.track === 'MANAGER') &&
@@ -7415,6 +7737,7 @@ export class PayrollService {
       if (slice.track === 'GROUP_TRAINER') {
         for (const u of trusted.filter((x) => x.kind === 'GROUP')) {
           if (u.isAsd) continue; // already paid via asdGroupRateMinor
+          if (u.isPaidVisitGroup) continue;
           // Reformer room group classes pay via REFORMER track only.
           if (u.roomKey === 'REFORMER') continue;
           const hasTiers = (slice.groupRateTiers?.length ?? 0) > 0;

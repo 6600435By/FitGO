@@ -55,6 +55,7 @@ import {
   sessionApprovalPhase,
   humanDocumentNumber,
   isMultiVisitPackSale,
+  isPaidVisitGroupSession,
   isServiceBlockPackageName,
   isSpaAllSportsBioimpedance,
   isSpaLikeSessionTitle,
@@ -640,6 +641,10 @@ export class BookingControlService {
       }> = [];
       for (const sale of ptSales) {
         if (isExcludedFromPtBookingControl(sale.serviceName)) {
+          continue;
+        }
+        // «Делай тело» — GROUP paid-visit ladder, not one-shot PT in control.
+        if (isPaidVisitGroupSession({ title: sale.serviceName })) {
           continue;
         }
         // Pack sales («5 ПТ», «реформер 8») are not PT appointments — ЗП
@@ -5871,6 +5876,7 @@ export class BookingControlService {
       .filter(
         (r) =>
           !isExcludedFromPtBookingControl(r.serviceName) &&
+          !isPaidVisitGroupSession({ title: r.serviceName }) &&
           !isMultiVisitPackSale(r.serviceName),
       )
       .map((r) => ({

@@ -62,6 +62,11 @@ export interface WorkUnit {
   serviceExternalId?: string;
   /** True when session is «АСД группа» (nomenclature or title). */
   isAsd?: boolean;
+  /**
+   * GROUP paid as PT ladder % of attended one-shot sales (e.g. «Делай тело»).
+   * `priceMinor` = sale base sum; does not count toward PT volume; settles on 15th.
+   */
+  isPaidVisitGroup?: boolean;
   /** SPA «Allsports БИОИМПЕДАНС» — fixed spaPartnerRateMinor. */
   isSpaAllSportsBioimpedance?: boolean;
   /**

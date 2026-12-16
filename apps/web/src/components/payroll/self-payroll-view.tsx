@@ -1154,11 +1154,15 @@ export function SelfPayrollView({ role, formaSkin = false }: Props) {
                                   : undefined
                               }
                             >
-                              {u.kind === 'PT'
-                                ? u.priceMinor != null
-                                  ? money(u.priceMinor, currency)
-                                  : '1'
-                                : `пришло ${u.quantity}`}
+                              {u.isPaidVisitGroup &&
+                              u.priceMinor != null &&
+                              u.ratePercent != null
+                                ? `${money(u.priceMinor, currency)} × ${u.ratePercent}%`
+                                : u.kind === 'PT'
+                                  ? u.priceMinor != null
+                                    ? money(u.priceMinor, currency)
+                                    : '1'
+                                  : `пришло ${u.quantity}`}
                             </span>
                           </span>
                         </span>
@@ -1263,9 +1267,13 @@ export function SelfPayrollView({ role, formaSkin = false }: Props) {
                                 : undefined
                             }
                           >
-                            {u.priceMinor != null
-                              ? money(u.priceMinor, currency)
-                              : `${u.quantity}`}
+                            {u.isPaidVisitGroup &&
+                            u.priceMinor != null &&
+                            u.ratePercent != null
+                              ? `${money(u.priceMinor, currency)} × ${u.ratePercent}%`
+                              : u.priceMinor != null
+                                ? money(u.priceMinor, currency)
+                                : `${u.quantity}`}
                           </span>
                         </span>
                       </span>

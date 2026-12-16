@@ -2,6 +2,7 @@ import {
   extractPackDateIsoFromBasis,
   extractQuotedPackNameFromBasis,
   isMultiVisitPackSale,
+  isPaidVisitGroupSession,
   isSpaLikeSessionTitle,
   parseListedUnitPriceMajor,
   parsePackVisitCountFromTitle,
@@ -108,6 +109,7 @@ export function isSolariumSessionTitle(
 /**
  * Open gym-floor visits logged in 1C as GROUP «Тренажерный зал».
  * Kept for analytics / attendance; no responsible trainer → skip control & confirm.
+ * Paid-visit groups (e.g. «Делай тело (Тренажерный зал)») stay in control / payroll.
  */
 export function isGymFloorSessionTitle(
   name: string | null | undefined,
@@ -118,6 +120,7 @@ export function isGymFloorSessionTitle(
     .replace(/\s+/g, ' ')
     .trim();
   if (!s) return false;
+  if (isPaidVisitGroupSession({ title: s })) return false;
   if (s.includes('тренажер')) return true;
   if (/\bзал\b/.test(s) && /тренаж/.test(s)) return true;
   return false;
@@ -865,6 +868,8 @@ export async function loadTrainerPtSalesFromRevenue(
     // as training never becomes a phantom PT unit.
     if (exclude && isExcludedFromPtBookingControl(product)) continue;
     if (isSpaLikeSessionTitle(product)) continue;
+    // «Делай тело» — GROUP paid-visit ladder, not one-shot PT sale units.
+    if (isPaidVisitGroupSession({ title: product })) continue;
     const isPt =
       (e.saleType ?? '').toLowerCase() === 'training' ||
       isLikelyTrainingProductName(product);

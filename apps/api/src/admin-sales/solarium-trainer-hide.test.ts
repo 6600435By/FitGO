@@ -17,7 +17,15 @@ assert.equal(isSolariumSessionTitle('Персональная тренировк
 assert.equal(isGymFloorSessionTitle('Тренажерный зал'), true);
 assert.equal(isGymFloorSessionTitle('Тренажёрный зал'), true);
 assert.equal(isGymFloorSessionTitle('Йога'), false);
+assert.equal(
+  isGymFloorSessionTitle('Делай тело (Тренажерный зал)'),
+  false,
+);
 assert.equal(isExcludedFromPtBookingControl('Тренажерный зал'), true);
+assert.equal(
+  isExcludedFromPtBookingControl('Делай тело (Тренажерный зал)'),
+  false,
+);
 
 assert.equal(
   isHiddenFromTrainerBookingControl({ kind: 'SOLARIUM', title: 'Солярий' }),
