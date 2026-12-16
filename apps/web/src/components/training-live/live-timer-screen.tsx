@@ -32,7 +32,15 @@ import { LiveSessionSteps } from './live-session-steps';
 import { useLiveMode, type LiveWorkMode } from './use-live-mode';
 import { useSessionClock } from './use-session-clock';
 import type { WorkoutSectionId } from '@fitgo/shared-types';
-import { getSessionSectionIds } from '@fitgo/shared-types';
+import {
+  WORKOUT_SECTION_LABELS,
+  getSessionSectionIds,
+  togglePrepSection,
+  toggleWorkoutBlock,
+  ensureCircuitRoundLogs,
+  type PrepSectionId,
+  type WorkoutMainBlock,
+} from '@fitgo/shared-types';
 
 /** Accidental start can be undone without touching the booking in DB. */
 const CANCEL_START_WINDOW_MS = 2 * 60 * 1000;
@@ -69,6 +77,7 @@ export function LiveTimerScreen({
   const [menuOpen, setMenuOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
   const [finishOpen, setFinishOpen] = useState(false);
+  const [addStageOpen, setAddStageOpen] = useState(false);
   const [activeSection, setActiveSection] = useState<WorkoutSectionId | null>(
     null,
   );
@@ -259,13 +268,51 @@ export function LiveTimerScreen({
         </div>
       ) : null}
 
-      {hasBlocks && resolvedSection ? (
-        <div className="px-4 pb-2">
+      {meta.kind === 'pt' && !mirrorOnly ? (
+        <div className="space-y-2 px-4 pb-2">
           <LiveSessionSteps
             sheet={ptSheet.sheet}
             activeId={resolvedSection}
             onSelect={setActiveSection}
+            onAddStage={() => setAddStageOpen((v) => !v)}
           />
+          {addStageOpen ? (
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  'warmup',
+                  'strength',
+                  'cardio',
+                  'circuit',
+                  'mobility',
+                  'cooldown',
+                ] as Array<PrepSectionId | WorkoutMainBlock>
+              )
+                .filter((id) => !sectionIds.includes(id))
+                .map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className="rounded-full bg-white/5 px-3 py-1.5 text-xs text-zinc-200"
+                    onClick={() => {
+                      if (id === 'warmup' || id === 'cooldown') {
+                        ptSheet.setSheet(togglePrepSection(ptSheet.sheet, id));
+                      } else {
+                        let next = toggleWorkoutBlock(ptSheet.sheet, id);
+                        if (id === 'circuit') {
+                          next = ensureCircuitRoundLogs(next);
+                        }
+                        ptSheet.setSheet(next);
+                      }
+                      setActiveSection(id);
+                      setAddStageOpen(false);
+                    }}
+                  >
+                    + {WORKOUT_SECTION_LABELS[id]}
+                  </button>
+                ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -354,6 +401,12 @@ export function LiveTimerScreen({
           onNotesOpenChange={setNotesOpen}
           finishOpen={finishOpen}
           onFinishOpenChange={setFinishOpen}
+          stageId={resolvedSection}
+          stageLabel={
+            resolvedSection
+              ? WORKOUT_SECTION_LABELS[resolvedSection]
+              : undefined
+          }
           onFinished={() => {
             clock.clear();
             timer.endAndClear();
@@ -411,14 +464,6 @@ export function LiveTimerScreen({
                 Завершить
               </button>
             </>
-          ) : null}
-          {meta.planHref ? (
-            <Link
-              href={meta.planHref}
-              className="rounded-2xl border border-white/10 px-3 py-2 text-sm text-zinc-200"
-            >
-              План
-            </Link>
           ) : null}
         </div>
       </footer>

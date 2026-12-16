@@ -14,11 +14,8 @@ import {
   STRENGTH_DEFAULT_SET_FIELDS,
   WARMUP_DEFAULT_FIELDS,
   WORKOUT_SECTION_LABELS,
-  WORKOUT_SESSION_FORMATS,
-  applyWorkoutSessionFormat,
   completeWorkoutSection,
   createDefaultCircuit,
-  detectWorkoutSessionFormat,
   ensureCircuitRoundLogs,
   getPrepSections,
   getSessionSectionIds,
@@ -30,10 +27,8 @@ import {
   toggleWorkoutBlock,
   updateSectionSummaryNote,
 } from '@fitgo/shared-types';
-import { Chip } from '@fitgo/forma-ui';
 import { Lock } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { cn } from '@/lib/utils';
 import { CardioBlockEditor } from './cardio-block-editor';
 import { CircuitBlockEditor } from './circuit-block-editor';
 import { CircuitDynamics } from './circuit-dynamics';
@@ -61,6 +56,11 @@ const SESSION_BLOCK_ORDER: SessionBlockToggle[] = [
   'circuit',
   'mobility',
 ];
+
+function stageLabel(id: SessionBlockToggle): string {
+  if (id === 'warmup' || id === 'cooldown') return WORKOUT_SECTION_LABELS[id];
+  return MAIN_BLOCK_LABELS[id];
+}
 
 function NumberInput({
   value,
@@ -111,7 +111,6 @@ export function WorkoutFormaSheetBody({
   currentCircuitPoint: CircuitHistoryPoint | null;
   onChange: (sheet: WorkoutSheet) => void;
 }) {
-  const format = detectWorkoutSessionFormat(sheet);
   const sections = getSessionSectionIds(sheet);
   const [focusedId, setFocusedId] = useState<WorkoutSectionId | null>(() =>
     firstOpenSection(sheet),
@@ -119,6 +118,10 @@ export function WorkoutFormaSheetBody({
   const [fieldsOpenFor, setFieldsOpenFor] = useState<WorkoutSectionId | null>(
     null,
   );
+  const [privateOpen, setPrivateOpen] = useState(
+    () => Boolean(sheet.trainerPrivateNotes?.trim()),
+  );
+  const [addStageOpen, setAddStageOpen] = useState(false);
 
   useEffect(() => {
     const ids = getSessionSectionIds(sheet);
@@ -324,128 +327,38 @@ export function WorkoutFormaSheetBody({
     return getWorkoutBlocks(sheet).includes(id);
   };
 
+  const addStage = (block: SessionBlockToggle) => {
+    if (readOnly || isEnabled(block)) return;
+    if (block === 'warmup' || block === 'cooldown') {
+      onChange(togglePrepSection(sheet, block));
+    } else {
+      let next = toggleWorkoutBlock(sheet, block);
+      if (block === 'circuit' && !sheet.circuit && next.circuit) {
+        next = ensureCircuitRoundLogs(next);
+      }
+      onChange(next);
+    }
+    setFocusedId(block);
+    setAddStageOpen(false);
+    setFieldsOpenFor(null);
+  };
+
+  const removeStage = (block: SessionBlockToggle) => {
+    if (readOnly || !isEnabled(block)) return;
+    if (block === 'warmup' || block === 'cooldown') {
+      onChange(togglePrepSection(sheet, block));
+    } else {
+      onChange(toggleWorkoutBlock(sheet, block));
+    }
+  };
+
+  const availableToAdd = SESSION_BLOCK_ORDER.filter((id) => !isEnabled(id));
+
   return (
     <div className="space-y-4">
-      {!readOnly ? (
-        <div>
-          <p className="mb-2 text-xs uppercase text-zinc-500">Формат занятия</p>
-          <div className="flex flex-wrap gap-2">
-            {WORKOUT_SESSION_FORMATS.map((f) => (
-              <Chip
-                key={f.id}
-                active={format === f.id}
-                onClick={() => {
-                  if (f.id === 'custom' && format === 'custom') return;
-                  onChange(applyWorkoutSessionFormat(sheet, f.id));
-                  setFieldsOpenFor(null);
-                }}
-              >
-                {f.label}
-              </Chip>
-            ))}
-          </div>
-          <p className="mt-2 text-xs text-zinc-500">
-            {WORKOUT_SESSION_FORMATS.find((f) => f.id === format)?.description}
-          </p>
-        </div>
-      ) : (
-        <p className="text-sm text-zinc-400">
-          Формат:{' '}
-          <span className="text-zinc-200">
-            {WORKOUT_SESSION_FORMATS.find((f) => f.id === format)?.label}
-          </span>
-          {sections.length > 0 ? (
-            <>
-              {' '}
-              ·{' '}
-              {sections.map((id) => WORKOUT_SECTION_LABELS[id]).join(' · ')}
-            </>
-          ) : null}
-        </p>
-      )}
-
-      {format === 'custom' && !readOnly ? (
-        <div className="flex flex-wrap gap-2">
-          {SESSION_BLOCK_ORDER.map((block) => {
-            const enabled = isEnabled(block);
-            return (
-              <button
-                key={block}
-                type="button"
-                onClick={() => {
-                  if (block === 'warmup' || block === 'cooldown') {
-                    onChange(togglePrepSection(sheet, block));
-                  } else {
-                    let next = toggleWorkoutBlock(sheet, block);
-                    if (
-                      block === 'circuit' &&
-                      !sheet.circuit &&
-                      next.circuit
-                    ) {
-                      next = ensureCircuitRoundLogs(next);
-                    }
-                    onChange(next);
-                  }
-                }}
-                className={cn(
-                  'rounded-full px-3 py-1.5 text-xs font-medium transition',
-                  enabled
-                    ? 'bg-forma-500 text-ink'
-                    : 'bg-white/5 text-zinc-400 hover:bg-white/10',
-                )}
-              >
-                {enabled ? '✓ ' : ''}
-                {block === 'warmup' || block === 'cooldown'
-                  ? WORKOUT_SECTION_LABELS[block]
-                  : MAIN_BLOCK_LABELS[block]}
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
-
-      <WorkoutFormaLayout
-        sheet={sheet}
-        focusedId={focusedId}
-        onFocus={(id) => {
-          setFocusedId(id);
-          setFieldsOpenFor(null);
-        }}
-      >
-        {renderFocused()}
-      </WorkoutFormaLayout>
-
-      <WorkoutSessionFactStrip summary={sessionSummary} />
-
-      {isTrainer ? (
-        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4">
-          <div className="mb-2 flex items-center gap-2">
-            <Lock className="h-4 w-4 text-amber-400" />
-            <h4 className="font-semibold text-amber-200">
-              Личные заметки тренера
-            </h4>
-          </div>
-          <p className="mb-3 text-xs text-amber-200/60">
-            Только для вас — клиент не видит.
-          </p>
-          {readOnly ? (
-            <p className="whitespace-pre-wrap text-sm text-zinc-300">
-              {sheet.trainerPrivateNotes?.trim() || '—'}
-            </p>
-          ) : (
-            <textarea
-              className="input min-h-[100px] w-full border-amber-500/20 text-sm"
-              placeholder="План на следующую, особенности клиента…"
-              value={sheet.trainerPrivateNotes ?? ''}
-              onChange={(e) => update({ trainerPrivateNotes: e.target.value })}
-            />
-          )}
-        </div>
-      ) : null}
-
       <div className="rounded-2xl border border-white/10 bg-ink-raised/40 p-4">
         <h4 className="font-display text-sm font-semibold text-white">
-          Заметка клиенту
+          Для клиента
         </h4>
         {readOnly ? (
           <p className="mt-2 whitespace-pre-wrap text-sm text-zinc-300">
@@ -459,7 +372,107 @@ export function WorkoutFormaSheetBody({
             onChange={(e) => update({ notes: e.target.value })}
           />
         )}
+
+        {isTrainer ? (
+          <div className="mt-3 border-t border-white/5 pt-3">
+            <button
+              type="button"
+              onClick={() => setPrivateOpen((v) => !v)}
+              className="flex items-center gap-2 text-xs font-medium text-amber-200/80"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              Только мне
+              <span className="text-zinc-500">{privateOpen ? '▾' : '▸'}</span>
+            </button>
+            {privateOpen ? (
+              readOnly ? (
+                <p className="mt-2 whitespace-pre-wrap text-sm text-zinc-300">
+                  {sheet.trainerPrivateNotes?.trim() || '—'}
+                </p>
+              ) : (
+                <textarea
+                  className="input mt-2 min-h-[80px] w-full border-amber-500/20 text-sm"
+                  placeholder="План на следующую, особенности клиента…"
+                  value={sheet.trainerPrivateNotes ?? ''}
+                  onChange={(e) =>
+                    update({ trainerPrivateNotes: e.target.value })
+                  }
+                />
+              )
+            ) : null}
+          </div>
+        ) : null}
       </div>
+
+      {!readOnly ? (
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={() => setAddStageOpen((v) => !v)}
+            disabled={availableToAdd.length === 0}
+            className="w-full rounded-2xl border border-dashed border-white/15 px-3 py-2.5 text-sm font-medium text-forma-400 disabled:opacity-40"
+          >
+            Добавить этап
+          </button>
+          {addStageOpen && availableToAdd.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {availableToAdd.map((block) => (
+                <button
+                  key={block}
+                  type="button"
+                  onClick={() => addStage(block)}
+                  className="rounded-full bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/10"
+                >
+                  + {stageLabel(block)}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {sections.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {SESSION_BLOCK_ORDER.filter(isEnabled).map((block) => (
+                <button
+                  key={block}
+                  type="button"
+                  onClick={() => removeStage(block)}
+                  className="rounded-full bg-forma-500/15 px-3 py-1.5 text-xs font-medium text-forma-300"
+                  title="Убрать этап"
+                >
+                  ✓ {stageLabel(block)}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-zinc-500">
+              Можно вести занятие только заметкой или добавить этапы программы.
+            </p>
+          )}
+        </div>
+      ) : sections.length > 0 ? (
+        <p className="text-sm text-zinc-400">
+          Этапы:{' '}
+          <span className="text-zinc-200">
+            {sections.map((id) => WORKOUT_SECTION_LABELS[id]).join(' · ')}
+          </span>
+        </p>
+      ) : null}
+
+      {sections.length > 0 ? (
+        <WorkoutFormaLayout
+          sheet={sheet}
+          focusedId={focusedId}
+          onFocus={(id) => {
+            setFocusedId(id);
+            setFieldsOpenFor(null);
+          }}
+        >
+          {renderFocused()}
+        </WorkoutFormaLayout>
+      ) : null}
+
+      {sections.length > 0 ? (
+        <WorkoutSessionFactStrip summary={sessionSummary} />
+      ) : null}
     </div>
   );
 }

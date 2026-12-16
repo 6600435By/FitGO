@@ -8,16 +8,20 @@ import type {
 } from '@fitgo/shared-types';
 import {
   ageFromDateOfBirth,
+  applyWorkoutSheetTemplate,
   createEmptyWorkoutSheet,
   createDefaultCircuit,
   ensureCircuitRoundLogs,
   getWorkoutBlocks,
   normalizeWorkoutSheet,
+  WORKOUT_SHEET_TEMPLATES,
+  workoutSheetAsPlan,
   workoutSheetHasData,
+  workoutSheetHasProgram,
 } from '@fitgo/shared-types';
-import { SegmentedControl } from '@fitgo/forma-ui';
+import { ResponsiveSheet, SegmentedControl } from '@fitgo/forma-ui';
 import Link from 'next/link';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTrainerUiV2 } from '@/components/trainer-shell/trainer-ui-v2';
 import { api } from '@/lib/api';
 import { getToken } from '@/lib/auth';
@@ -109,6 +113,25 @@ export function SessionPlanEditor({
   const [previousMeta, setPreviousMeta] = useState<PreviousSessionMeta>({
     loaded: false,
   });
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [applyOpen, setApplyOpen] = useState(false);
+  const [applyTargets, setApplyTargets] = useState<
+    Array<{ id: string; startAt: string; endAt: string }>
+  >([]);
+  const [selectedApplyIds, setSelectedApplyIds] = useState<string[]>([]);
+  const [previousCandidates, setPreviousCandidates] = useState<
+    Array<{
+      bookingId: string;
+      date: string;
+      summary?: string;
+      sheet: WorkoutSheet;
+    }>
+  >([]);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>(
+    'idle',
+  );
+  const autosaveTimerRef = useRef<number | null>(null);
+  const skipAutosaveRef = useRef(true);
 
   const applySession = (data: PersonalTrainingSessionDetail) => {
     const goals = data.goals.map((g) => ({
@@ -198,27 +221,60 @@ export function SessionPlanEditor({
       .catch((err) => setError(err.message));
   }, [bookingId]);
 
-  const savePlan = async () => {
+  const savePlan = async (opts?: { silent?: boolean }) => {
     const token = getToken();
     if (!token) return;
-    setBusy(true);
-    setMessage('');
-    setError('');
+    if (!opts?.silent) {
+      setBusy(true);
+      setMessage('');
+      setError('');
+    } else {
+      setSaveStatus('saving');
+    }
     try {
       const data = await api.personalSessionUpdatePlan(token, bookingId, {
         goals: draftGoals.filter((g) => g.title.trim()),
         workoutSheet: ensureCircuitRoundLogs(draftWorkoutSheet),
       });
+      skipAutosaveRef.current = true;
       applySession(data);
-      setMessage(
-        'Лист сохранён на сервере. Посещение и оплату это не отмечает.',
-      );
+      if (opts?.silent) {
+        setSaveStatus('saved');
+      } else {
+        setMessage(
+          'Лист сохранён на сервере. Посещение и оплату это не отмечает.',
+        );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка сохранения');
+      setSaveStatus('idle');
     } finally {
-      setBusy(false);
+      if (!opts?.silent) setBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (!formaLive || viewerRole !== 'trainer') return;
+    if (!session?.canEdit) return;
+    if (skipAutosaveRef.current) {
+      skipAutosaveRef.current = false;
+      return;
+    }
+    if (!savedFingerprint) return;
+    if (
+      planFingerprint(draftGoals, draftWorkoutSheet) === savedFingerprint
+    ) {
+      return;
+    }
+    if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
+    autosaveTimerRef.current = window.setTimeout(() => {
+      void savePlan({ silent: true });
+    }, 700);
+    return () => {
+      if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional draft debounce
+  }, [draftGoals, draftWorkoutSheet, formaLive, viewerRole, session?.canEdit]);
 
   const applyTemplate = (template: PersonalTrainingGoalTemplate) => {
     setDraftGoals((prev) => [
@@ -279,10 +335,14 @@ export function SessionPlanEditor({
     const token = getToken();
     if (!token) return;
     if (!opts?.retry && dirty) {
-      setError(
-        'Сначала сохраните лист — подтверждение не записывает черновик',
-      );
-      return;
+      if (formaLive && isTrainer) {
+        await savePlan({ silent: true });
+      } else {
+        setError(
+          'Сначала сохраните лист — подтверждение не записывает черновик',
+        );
+        return;
+      }
     }
     setBusy(true);
     setError('');
@@ -387,16 +447,67 @@ export function SessionPlanEditor({
           <div className="mt-4 flex flex-wrap gap-2">
             {liveHref ? (
               <Link href={liveHref} className="btn-primary">
-                Режим тренировки
+                Начать
               </Link>
             ) : null}
-            <button
-              type="button"
-              onClick={() => setNotesOpen(true)}
-              className="btn-secondary"
-            >
-              Заметки
-            </button>
+            {formaLive ? (
+              <>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={
+                    busy || !workoutSheetHasProgram(draftWorkoutSheet)
+                  }
+                  onClick={() => {
+                    const token = getToken();
+                    if (!token) return;
+                    setBusy(true);
+                    setError('');
+                    api
+                      .personalSessionApplyTargets(token, bookingId)
+                      .then((rows) => {
+                        setApplyTargets(rows);
+                        setSelectedApplyIds([]);
+                        setApplyOpen(true);
+                      })
+                      .catch((err) =>
+                        setError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Не удалось загрузить даты',
+                        ),
+                      )
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  На другие даты
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setMoreOpen(true)}
+                >
+                  Ещё
+                </button>
+                {saveStatus === 'saving' ? (
+                  <span className="self-center text-xs text-zinc-500">
+                    Сохранение…
+                  </span>
+                ) : saveStatus === 'saved' ? (
+                  <span className="self-center text-xs text-zinc-500">
+                    Сохранено
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setNotesOpen(true)}
+                className="btn-secondary"
+              >
+                Заметки
+              </button>
+            )}
           </div>
         ) : null}
 
@@ -439,19 +550,24 @@ export function SessionPlanEditor({
         />
       ) : null}
 
-      <SegmentedControl
-        options={[
-          { value: 'sheet', label: 'Лист' },
-          { value: 'goals', label: 'Цели' },
-        ]}
-        value={activeTab}
-        onChange={setActiveTab}
-        layoutId="session-plan-tab"
-      />
+      {!formaLive || !isTrainer ? (
+        <SegmentedControl
+          options={[
+            { value: 'sheet', label: 'Лист' },
+            { value: 'goals', label: 'Цели' },
+          ]}
+          value={activeTab}
+          onChange={setActiveTab}
+          layoutId="session-plan-tab"
+        />
+      ) : null}
 
-      {activeTab === 'sheet' ? (
+      {activeTab === 'sheet' || (formaLive && isTrainer) ? (
         <div className="space-y-3">
-          {!workoutSheetHasData(draftWorkoutSheet) && isTrainer && session.canEdit && (
+          {!formaLive &&
+            !workoutSheetHasData(draftWorkoutSheet) &&
+            isTrainer &&
+            session.canEdit && (
             <button
               type="button"
               onClick={() => {
@@ -489,7 +605,7 @@ export function SessionPlanEditor({
             }}
           />
 
-          {isTrainer && session.canEdit && (
+          {isTrainer && session.canEdit && !formaLive && (
             <div className="space-y-1.5">
               <button
                 disabled={busy || !dirty}
@@ -505,7 +621,9 @@ export function SessionPlanEditor({
             </div>
           )}
         </div>
-      ) : (
+      ) : null}
+
+      {!(formaLive && isTrainer) && activeTab === 'goals' ? (
       <div className="card">
         <div className="mb-3 flex items-center justify-between">
           <h3 className="font-semibold">Цели и задачи</h3>
@@ -614,7 +732,7 @@ export function SessionPlanEditor({
             <div className="flex gap-2">
               <button
                 disabled={busy}
-                onClick={savePlan}
+                onClick={() => void savePlan()}
                 className="btn-primary flex-1 disabled:opacity-50"
               >
                 Сохранить план
@@ -714,7 +832,7 @@ export function SessionPlanEditor({
           </ul>
         )}
       </div>
-      )}
+      ) : null}
 
       {session.canComplete && (
         <div className="space-y-1.5">
@@ -834,6 +952,239 @@ export function SessionPlanEditor({
             setNotesOpen(false);
           }}
         />
+      ) : null}
+
+      {isTrainer && formaLive ? (
+        <>
+          <ResponsiveSheet
+            open={moreOpen}
+            onOpenChange={setMoreOpen}
+            title="Ещё"
+            desktop="dialog"
+          >
+            <div className="space-y-4 pb-2">
+              <div>
+                <p className="mb-2 text-xs uppercase text-zinc-500">
+                  Заготовки
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {WORKOUT_SHEET_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      className="rounded-full border border-white/10 px-3 py-1.5 text-xs text-zinc-200"
+                      onClick={() => {
+                        setDraftWorkoutSheet(
+                          applyWorkoutSheetTemplate(draftWorkoutSheet, tpl.id),
+                        );
+                        setEditing(true);
+                        setMoreOpen(false);
+                      }}
+                    >
+                      {tpl.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <p className="mb-2 text-xs uppercase text-zinc-500">
+                  Повторить прошлую
+                </p>
+                <button
+                  type="button"
+                  className="btn-secondary w-full"
+                  disabled={busy}
+                  onClick={() => {
+                    const token = getToken();
+                    if (!token) return;
+                    setBusy(true);
+                    api
+                      .personalSessionPreviousSheet(token, bookingId)
+                      .then((prev) => {
+                        setPreviousCandidates(prev.candidates ?? []);
+                        if (prev.sheet) {
+                          const plan = workoutSheetAsPlan(prev.sheet);
+                          setDraftWorkoutSheet({
+                            ...plan,
+                            clientAge: draftWorkoutSheet.clientAge,
+                            restingHr: draftWorkoutSheet.restingHr,
+                            maxHr: draftWorkoutSheet.maxHr,
+                          });
+                          setEditing(true);
+                          setMessage('Прошлый план подставлен без факта');
+                          setMoreOpen(false);
+                        } else {
+                          setMessage('Прошлого плана нет');
+                        }
+                      })
+                      .catch((err) =>
+                        setError(
+                          err instanceof Error ? err.message : 'Ошибка',
+                        ),
+                      )
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  Подставить последний план
+                </button>
+                {previousCandidates.length > 1 ? (
+                  <div className="mt-2 space-y-1">
+                    {previousCandidates.map((c) => (
+                      <button
+                        key={c.bookingId}
+                        type="button"
+                        className="w-full rounded-xl border border-white/10 px-3 py-2 text-left text-xs text-zinc-300"
+                        onClick={() => {
+                          const plan = workoutSheetAsPlan(c.sheet);
+                          setDraftWorkoutSheet({
+                            ...plan,
+                            clientAge: draftWorkoutSheet.clientAge,
+                            restingHr: draftWorkoutSheet.restingHr,
+                            maxHr: draftWorkoutSheet.maxHr,
+                          });
+                          setEditing(true);
+                          setMoreOpen(false);
+                        }}
+                      >
+                        {formatDateTime(c.date)}
+                        {c.summary ? ` · ${c.summary.slice(0, 40)}` : ''}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              <div>
+                <p className="mb-2 text-xs uppercase text-zinc-500">
+                  Цель занятия
+                </p>
+                <input
+                  className="input w-full"
+                  placeholder="Зачем пришли сегодня"
+                  value={draftGoals[0]?.title ?? ''}
+                  onChange={(e) => {
+                    const title = e.target.value;
+                    setDraftGoals((prev) => {
+                      if (prev.length === 0) {
+                        return [{ title, tasks: [{ title: '' }] }];
+                      }
+                      return [{ ...prev[0]!, title }, ...prev.slice(1)];
+                    });
+                    setEditing(true);
+                  }}
+                />
+                <input
+                  className="input mt-2 w-full text-sm"
+                  placeholder="Задача (необязательно)"
+                  value={draftGoals[0]?.tasks[0]?.title ?? ''}
+                  onChange={(e) => {
+                    const taskTitle = e.target.value;
+                    setDraftGoals((prev) => {
+                      if (prev.length === 0) {
+                        return [
+                          { title: '', tasks: [{ title: taskTitle }] },
+                        ];
+                      }
+                      const goal = prev[0]!;
+                      const tasks = [...goal.tasks];
+                      tasks[0] = { ...tasks[0], title: taskTitle };
+                      return [{ ...goal, tasks }, ...prev.slice(1)];
+                    });
+                    setEditing(true);
+                  }}
+                />
+              </div>
+
+              <button
+                type="button"
+                className="btn-secondary w-full"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setNotesOpen(true);
+                }}
+              >
+                Домашнее задание
+              </button>
+            </div>
+          </ResponsiveSheet>
+
+          <ResponsiveSheet
+            open={applyOpen}
+            onOpenChange={setApplyOpen}
+            title="На другие даты"
+            description="План без факта на будущие записи этого клиента"
+            desktop="dialog"
+          >
+            <div className="space-y-3 pb-2">
+              {applyTargets.length === 0 ? (
+                <p className="text-sm text-zinc-500">
+                  Нет будущих подтверждённых записей
+                </p>
+              ) : (
+                <div className="max-h-64 space-y-1 overflow-y-auto">
+                  {applyTargets.map((row) => {
+                    const checked = selectedApplyIds.includes(row.id);
+                    return (
+                      <label
+                        key={row.id}
+                        className="flex cursor-pointer items-center gap-3 rounded-2xl border border-white/10 px-3 py-2.5 text-sm text-zinc-200"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setSelectedApplyIds((ids) =>
+                              checked
+                                ? ids.filter((id) => id !== row.id)
+                                : [...ids, row.id],
+                            )
+                          }
+                        />
+                        <span>{formatDateTime(row.startAt)}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+              <button
+                type="button"
+                className="btn-primary w-full disabled:opacity-50"
+                disabled={busy || selectedApplyIds.length === 0}
+                onClick={() => {
+                  const token = getToken();
+                  if (!token) return;
+                  setBusy(true);
+                  void (async () => {
+                    try {
+                      if (dirty) await savePlan({ silent: true });
+                      const result =
+                        await api.personalSessionApplyPlanToBookings(
+                          token,
+                          bookingId,
+                          { targetBookingIds: selectedApplyIds },
+                        );
+                      setMessage(
+                        `План записан на ${result.applied} ${result.applied === 1 ? 'дату' : 'даты'}`,
+                      );
+                      setApplyOpen(false);
+                    } catch (err) {
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : 'Не удалось скопировать',
+                      );
+                    } finally {
+                      setBusy(false);
+                    }
+                  })();
+                }}
+              >
+                Записать план
+              </button>
+            </div>
+          </ResponsiveSheet>
+        </>
       ) : null}
     </div>
   );

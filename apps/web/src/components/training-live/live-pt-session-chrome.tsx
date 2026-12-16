@@ -1,10 +1,11 @@
 'use client';
 
-import type { WorkoutSheet } from '@fitgo/shared-types';
+import type { WorkoutSectionId, WorkoutSheet } from '@fitgo/shared-types';
 import {
   completeWorkoutSession,
   createEmptyWorkoutSheet,
   normalizeWorkoutSheet,
+  updateSectionSummaryNote,
 } from '@fitgo/shared-types';
 import { NotebookPen, Flag } from 'lucide-react';
 import {
@@ -32,6 +33,8 @@ export function LivePtSessionChrome({
   onNotesOpenChange,
   finishOpen: finishOpenProp,
   onFinishOpenChange,
+  stageId,
+  stageLabel,
 }: {
   bookingId: string;
   clientId?: string;
@@ -45,6 +48,8 @@ export function LivePtSessionChrome({
   onNotesOpenChange?: (open: boolean) => void;
   finishOpen?: boolean;
   onFinishOpenChange?: (open: boolean) => void;
+  stageId?: WorkoutSectionId | null;
+  stageLabel?: string;
 }) {
   const [notesOpenLocal, setNotesOpenLocal] = useState(false);
   const [finishOpenLocal, setFinishOpenLocal] = useState(false);
@@ -68,43 +73,33 @@ export function LivePtSessionChrome({
     summary?: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [goals, setGoals] = useState<Array<{ title: string }>>([]);
-
   useEffect(() => {
+    if (!clientId) return;
     const token = getToken();
     if (!token) return;
     let cancelled = false;
     api
-      .personalSessionDetail(token, bookingId)
-      .then((detail) => {
+      .trainerClientHomework(token, clientId)
+      .then((list) => {
         if (cancelled) return;
-        setGoals(detail.goals.map((g) => ({ title: g.title })));
+        const active = list.find((h) => h.status === 'ACTIVE');
+        setActiveHomeworkProgress(
+          active
+            ? {
+                done: active.progress.done,
+                total: active.progress.total,
+                summary: active.summary,
+              }
+            : null,
+        );
       })
-      .catch(() => undefined);
-    if (clientId) {
-      api
-        .trainerClientHomework(token, clientId)
-        .then((list) => {
-          if (cancelled) return;
-          const active = list.find((h) => h.status === 'ACTIVE');
-          setActiveHomeworkProgress(
-            active
-              ? {
-                  done: active.progress.done,
-                  total: active.progress.total,
-                  summary: active.summary,
-                }
-              : null,
-          );
-        })
-        .catch(() => {
-          if (!cancelled) setActiveHomeworkProgress(null);
-        });
-    }
+      .catch(() => {
+        if (!cancelled) setActiveHomeworkProgress(null);
+      });
     return () => {
       cancelled = true;
     };
-  }, [bookingId, clientId]);
+  }, [clientId]);
 
   const homeworkPayload = () => {
     const summary = homeworkDraft.trim();
@@ -147,8 +142,8 @@ export function LivePtSessionChrome({
     if (!token) return;
     setBusy(true);
     try {
+      // Sheet-only: omit goals so autosave never recreates/deletes them.
       await api.personalSessionUpdatePlan(token, bookingId, {
-        goals: goals.filter((g) => g.title.trim()),
         workoutSheet: sheet,
       });
       const hw = homeworkPayload();
@@ -172,7 +167,6 @@ export function LivePtSessionChrome({
     try {
       const nextSheet = completeWorkoutSession(sheet);
       await api.personalSessionUpdatePlan(token, bookingId, {
-        goals: goals.filter((g) => g.title.trim()),
         workoutSheet: nextSheet,
       });
       setSheet(nextSheet);
@@ -232,6 +226,19 @@ export function LivePtSessionChrome({
         onChangeHomeworkItems={setHomeworkItems}
         onRepeatPrevious={clientId ? repeatPreviousHomework : undefined}
         activeHomeworkProgress={activeHomeworkProgress}
+        showHomeworkTab={false}
+        stageNotes={
+          stageId
+            ? (sheet.blockProgress?.[stageId]?.summaryNote ?? '')
+            : undefined
+        }
+        stageLabel={stageId ? stageLabel : undefined}
+        onChangeStage={
+          stageId
+            ? (note) =>
+                setSheet((s) => updateSectionSummaryNote(s, stageId, note))
+            : undefined
+        }
         busy={busy}
         onSave={saveNotes}
       />
@@ -258,7 +265,6 @@ export function useLivePtSheet(bookingId: string | undefined) {
   const [sheet, setSheet] = useState<WorkoutSheet>(createEmptyWorkoutSheet());
   const [loaded, setLoaded] = useState(false);
   const saveTimerRef = useRef<number | null>(null);
-  const goalsRef = useRef<Array<{ title: string }>>([]);
 
   useEffect(() => {
     if (!bookingId) return;
@@ -270,7 +276,6 @@ export function useLivePtSheet(bookingId: string | undefined) {
       .then((detail) => {
         if (cancelled) return;
         setSheet(normalizeWorkoutSheet(detail.workoutSheet));
-        goalsRef.current = detail.goals.map((g) => ({ title: g.title }));
         setLoaded(true);
       })
       .catch(() => {
@@ -290,7 +295,6 @@ export function useLivePtSheet(bookingId: string | undefined) {
         if (!token) return;
         api
           .personalSessionUpdatePlan(token, bookingId, {
-            goals: goalsRef.current.filter((g) => g.title.trim()),
             workoutSheet: next,
           })
           .catch(() => undefined);
@@ -310,5 +314,5 @@ export function useLivePtSheet(bookingId: string | undefined) {
     [persistSoon],
   );
 
-  return { sheet, setSheet: updateSheet, loaded, goalsRef };
+  return { sheet, setSheet: updateSheet, loaded };
 }

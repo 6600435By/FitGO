@@ -20,6 +20,7 @@ import type { JwtPayload } from '../auth/jwt.strategy';
 import { requireClubId } from '../auth/require-club-id';
 import { BookPersonalTrainingDto } from './dto/book-personal-training.dto';
 import { SetWorkScheduleDto } from './dto/set-work-schedule.dto';
+import { ApplySessionPlanDto } from './dto/apply-session-plan.dto';
 import { UpdateSessionPlanDto } from './dto/update-session-plan.dto';
 import { SetAvailabilityBlocksDto } from './dto/set-availability-blocks.dto';
 import { PublishScheduleDto } from './dto/publish-schedule.dto';
@@ -374,6 +375,29 @@ export class PersonalTrainingController {
       bookingId,
       dto.goals,
       dto.workoutSheet as WorkoutSheet | undefined,
+    );
+  }
+
+  @Get('personal-bookings/:bookingId/apply-targets')
+  @Roles(UserRole.TRAINER)
+  listApplyTargets(
+    @CurrentUser() user: JwtPayload,
+    @Param('bookingId') bookingId: string,
+  ) {
+    return this.personalTraining.listPlanApplyTargets(user, bookingId);
+  }
+
+  @Post('personal-bookings/:bookingId/apply-plan')
+  @Roles(UserRole.TRAINER)
+  applyPlan(
+    @CurrentUser() user: JwtPayload,
+    @Param('bookingId') bookingId: string,
+    @Body() dto: ApplySessionPlanDto,
+  ) {
+    return this.personalTraining.applyPlanToBookings(
+      user,
+      bookingId,
+      dto.targetBookingIds,
     );
   }
 

@@ -37,6 +37,7 @@ import {
   toggleSectionCollapsed,
   toggleWorkoutBlock,
   updateSectionSummaryNote,
+  workoutSheetAsPlan,
 } from '@fitgo/shared-types';
 import type { PrepSectionId, WorkoutSectionId } from '@fitgo/shared-types';
 import { ResponsiveSheet } from '@fitgo/forma-ui';
@@ -327,27 +328,24 @@ export function WorkoutSheetEditor({
         bookingId,
       );
       if (!prev) {
-        setCopyMessage('Прошлого листа нет — заполните программу вручную или выберите шаблон.');
+        setCopyMessage(
+          'Прошлого плана нет — добавьте этапы или выберите заготовку в «Ещё».',
+        );
         return;
       }
-      // Keep current client age / HR; copy is a draft and does not confirm the session.
+      const plan = workoutSheetAsPlan(prev);
       const merged: WorkoutSheet = {
-        ...prev,
+        ...plan,
         clientAge: sheet.clientAge,
         restingHr: sheet.restingHr,
         maxHr: sheet.maxHr,
       };
       const next = getWorkoutBlocks(merged).includes('circuit')
-        ? ensureCircuitRoundLogs({
-            ...merged,
-            circuit: merged.circuit
-              ? { ...merged.circuit, roundLogs: [] }
-              : createDefaultCircuit(),
-          })
+        ? ensureCircuitRoundLogs(merged)
         : merged;
       onChange(next);
       setCopyMessage(
-        'Прошлый план подставлен в черновик. Проверьте и сохраните — занятие этим не подтверждается.',
+        'Прошлый план подставлен без факта. Проверьте — занятие этим не подтверждается.',
       );
     } finally {
       setCopyBusy(false);
@@ -389,31 +387,29 @@ export function WorkoutSheetEditor({
           >
             {forma ? 'Программа тренировок' : 'ПРОГРАММА ТРЕНИРОВОК'}
           </h3>
-          <div className="flex flex-wrap gap-2">
-            {isTrainer && canEdit && (
-              <button
-                type="button"
-                disabled={copyBusy}
-                onClick={() => void handleCopyPrevious()}
-                className={cn(linkCls, 'disabled:opacity-50')}
-              >
-                {copyBusy ? 'Загрузка…' : 'Повторить прошлую'}
-              </button>
-            )}
-            {isTrainer && canEdit && (
-              <button
-                type="button"
-                onClick={() => setTemplatePickerOpen(true)}
-                className={
-                  forma
-                    ? 'text-xs text-forma-400 hover:text-forma-300'
-                    : 'text-xs text-amber-400 hover:text-amber-300'
-                }
-              >
-                Шаблон
-              </button>
-            )}
-          </div>
+          {!forma ? (
+            <div className="flex flex-wrap gap-2">
+              {isTrainer && canEdit && (
+                <button
+                  type="button"
+                  disabled={copyBusy}
+                  onClick={() => void handleCopyPrevious()}
+                  className={cn(linkCls, 'disabled:opacity-50')}
+                >
+                  {copyBusy ? 'Загрузка…' : 'Повторить прошлую'}
+                </button>
+              )}
+              {isTrainer && canEdit && (
+                <button
+                  type="button"
+                  onClick={() => setTemplatePickerOpen(true)}
+                  className="text-xs text-amber-400 hover:text-amber-300"
+                >
+                  Шаблон
+                </button>
+              )}
+            </div>
+          ) : null}
         </div>
         {copyMessage ? (
           <p

@@ -47,10 +47,12 @@ class SessionGoalInputDto {
 }
 
 export class UpdateSessionPlanDto {
+  /** If omitted, existing goals are left untouched (live autosave sends sheet only). */
+  @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => SessionGoalInputDto)
-  goals!: SessionGoalInputDto[];
+  goals?: SessionGoalInputDto[];
 
   @IsOptional()
   workoutSheet?: Record<string, unknown>;

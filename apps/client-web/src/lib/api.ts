@@ -825,7 +825,7 @@ export const api = {
     token: string,
     bookingId: string,
     payload: {
-      goals: Array<{
+      goals?: Array<{
         id?: string;
         title: string;
         notes?: string;

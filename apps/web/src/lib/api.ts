@@ -747,6 +747,12 @@ export const api = {
       date?: string;
       bookingId?: string;
       summary?: string;
+      candidates?: Array<{
+        bookingId: string;
+        date: string;
+        summary?: string;
+        sheet: import('@fitgo/shared-types').WorkoutSheet;
+      }>;
     }>(`/personal-bookings/${bookingId}/previous-sheet`, {}, token),
 
   personalSessionCircuitHistory: (token: string, bookingId: string) =>
@@ -760,7 +766,7 @@ export const api = {
     token: string,
     bookingId: string,
     payload: {
-      goals: Array<{
+      goals?: Array<{
         id?: string;
         title: string;
         notes?: string;
@@ -772,6 +778,24 @@ export const api = {
     request<PersonalTrainingSessionDetail>(
       `/personal-bookings/${bookingId}/plan`,
       { method: 'PUT', body: JSON.stringify(payload) },
+      token,
+    ),
+
+  personalSessionApplyTargets: (token: string, bookingId: string) =>
+    request<Array<{ id: string; startAt: string; endAt: string }>>(
+      `/personal-bookings/${bookingId}/apply-targets`,
+      {},
+      token,
+    ),
+
+  personalSessionApplyPlanToBookings: (
+    token: string,
+    bookingId: string,
+    payload: { targetBookingIds: string[] },
+  ) =>
+    request<{ applied: number }>(
+      `/personal-bookings/${bookingId}/apply-plan`,
+      { method: 'POST', body: JSON.stringify(payload) },
       token,
     ),
 

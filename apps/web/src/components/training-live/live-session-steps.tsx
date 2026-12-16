@@ -6,20 +6,21 @@ import {
   getSectionTimelineSummary,
   getSessionSectionIds,
 } from '@fitgo/shared-types';
-import { Check } from 'lucide-react';
+import { Check, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 export function LiveSessionSteps({
   sheet,
   activeId,
   onSelect,
+  onAddStage,
 }: {
   sheet: WorkoutSheet;
   activeId: WorkoutSectionId | null;
   onSelect: (id: WorkoutSectionId) => void;
+  onAddStage?: () => void;
 }) {
   const sections = getSessionSectionIds(sheet);
-  if (sections.length === 0) return null;
 
   return (
     <div className="flex gap-2 overflow-x-auto pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -54,6 +55,16 @@ export function LiveSessionSteps({
           </button>
         );
       })}
+      {onAddStage ? (
+        <button
+          type="button"
+          onClick={onAddStage}
+          className="flex min-w-[3rem] shrink-0 items-center justify-center rounded-2xl border border-dashed border-white/15 text-forma-400"
+          aria-label="Добавить этап"
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+      ) : null}
     </div>
   );
 }

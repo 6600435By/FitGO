@@ -120,7 +120,7 @@ export function WorkoutSectionCard({
             {summarySaved ? (
               <div className="mt-4 space-y-3 rounded-2xl border border-white/5 bg-ink/40 p-3">
                 <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-                  Итог по блоку
+                  Заметка к этапу
                 </p>
                 <p className="whitespace-pre-wrap text-sm text-zinc-300">
                   {summaryNote.trim() || '—'}
@@ -132,9 +132,21 @@ export function WorkoutSectionCard({
                     className="btn-secondary flex w-full items-center justify-center gap-1 text-sm"
                   >
                     <Pencil className="h-3.5 w-3.5" />
-                    Редактировать блок
+                    Редактировать этап
                   </button>
                 ) : null}
+              </div>
+            ) : isTrainer && !readOnly ? (
+              <div className="mt-4 space-y-2">
+                <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
+                  Заметка к этапу
+                </p>
+                <textarea
+                  className="input min-h-[72px] w-full text-sm"
+                  placeholder="К этому этапу…"
+                  value={summaryNote}
+                  onChange={(e) => onSummaryNoteChange(e.target.value)}
+                />
               </div>
             ) : null}
 

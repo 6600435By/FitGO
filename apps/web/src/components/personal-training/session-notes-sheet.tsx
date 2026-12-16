@@ -5,7 +5,7 @@ import { ResponsiveSheet, SegmentedControl } from '@fitgo/forma-ui';
 import { Mic, MicOff, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-export type NotesTab = 'client' | 'private' | 'homework';
+export type NotesTab = 'stage' | 'client' | 'private' | 'homework';
 
 export type HomeworkDraftItem = {
   kind?: string;
@@ -45,6 +45,9 @@ export function SessionNotesSheet({
   onSave,
   busy,
   showHomeworkTab = true,
+  stageNotes,
+  onChangeStage,
+  stageLabel,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -65,8 +68,13 @@ export function SessionNotesSheet({
   onSave?: () => void | Promise<void>;
   busy?: boolean;
   showHomeworkTab?: boolean;
+  /** When set, first tab writes to the open stage note. */
+  stageNotes?: string;
+  onChangeStage?: (v: string) => void;
+  stageLabel?: string;
 }) {
-  const [tab, setTab] = useState<NotesTab>('client');
+  const hasStage = typeof stageNotes === 'string' && Boolean(onChangeStage);
+  const [tab, setTab] = useState<NotesTab>(hasStage ? 'stage' : 'client');
   const [listening, setListening] = useState(false);
   const [repeatBusy, setRepeatBusy] = useState(false);
   type SpeechRec = {
@@ -82,11 +90,20 @@ export function SessionNotesSheet({
   };
   const recognitionRef = useRef<SpeechRec | null>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    setTab(hasStage ? 'stage' : 'client');
+  }, [open, hasStage]);
+
   const appendToActive = useCallback(
     (text: string) => {
       const chunk = text.trim();
       if (!chunk) return;
-      if (tab === 'client') {
+      if (tab === 'stage' && onChangeStage) {
+        onChangeStage(
+          stageNotes ? `${stageNotes.trim()} ${chunk}` : chunk,
+        );
+      } else if (tab === 'client') {
         onChangeClient(
           clientNotes ? `${clientNotes.trim()} ${chunk}` : chunk,
         );
@@ -102,9 +119,11 @@ export function SessionNotesSheet({
     },
     [
       tab,
+      stageNotes,
       clientNotes,
       privateNotes,
       homeworkDraft,
+      onChangeStage,
       onChangeClient,
       onChangePrivate,
       onChangeHomework,
@@ -175,23 +194,41 @@ export function SessionNotesSheet({
   };
 
   const value =
-    tab === 'client'
-      ? clientNotes
-      : tab === 'private'
-        ? privateNotes
-        : homeworkDraft;
+    tab === 'stage'
+      ? (stageNotes ?? '')
+      : tab === 'client'
+        ? clientNotes
+        : tab === 'private'
+          ? privateNotes
+          : homeworkDraft;
   const setValue =
-    tab === 'client'
-      ? onChangeClient
-      : tab === 'private'
-        ? onChangePrivate
-        : onChangeHomework;
-  const chips = tab === 'private' ? PRIVATE_CHIPS : CLIENT_CHIPS;
+    tab === 'stage'
+      ? (onChangeStage ?? onChangeClient)
+      : tab === 'client'
+        ? onChangeClient
+        : tab === 'private'
+          ? onChangePrivate
+          : onChangeHomework;
+  const chips =
+    tab === 'private'
+      ? PRIVATE_CHIPS
+      : tab === 'stage'
+        ? CLIENT_CHIPS
+        : CLIENT_CHIPS;
 
-  const options: Array<{ value: NotesTab; label: string }> = [
-    { value: 'client', label: 'Для клиента' },
-    { value: 'private', label: 'Для себя' },
-  ];
+  const options: Array<{ value: NotesTab; label: string }> = [];
+  if (hasStage) {
+    options.push({
+      value: 'stage',
+      label: stageLabel?.trim() ? `К этапу · ${stageLabel}` : 'К этому этапу',
+    });
+  }
+  if (!hasStage) {
+    options.push({ value: 'client', label: 'Для клиента' });
+  } else {
+    options.push({ value: 'client', label: 'Для клиента' });
+  }
+  options.push({ value: 'private', label: 'Только мне' });
   if (showHomeworkTab) {
     options.push({ value: 'homework', label: 'Задание' });
   }
@@ -217,8 +254,12 @@ export function SessionNotesSheet({
     <ResponsiveSheet
       open={open}
       onOpenChange={onOpenChange}
-      title="Заметки"
-      description="Клиент увидит только вкладку «Для клиента» и задание"
+      title="Заметка"
+      description={
+        hasStage
+          ? 'Сначала к открытому этапу. «Для клиента» и «Только мне» — ниже.'
+          : 'Клиент увидит только «Для клиента» и задание'
+      }
       desktop="dialog"
     >
       <div className="space-y-4 pb-4">

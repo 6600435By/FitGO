@@ -25,7 +25,9 @@ import {
   SessionType,
   normalizeWorkoutSheet,
   summarizeCircuitSession,
+  workoutSheetAsPlan,
   workoutSheetForClient,
+  workoutSheetHasProgram,
   sliceForTrack,
   type PersonalSessionStatus,
   type PersonalTrainingSessionDetail,
@@ -2163,6 +2165,12 @@ export class PersonalTrainingService {
     date?: string;
     bookingId?: string;
     summary?: string;
+    candidates?: Array<{
+      bookingId: string;
+      date: string;
+      summary?: string;
+      sheet: WorkoutSheet;
+    }>;
   }> {
     const booking = await this.getAccessibleBooking(user, bookingId);
     const previous = await this.prisma.personalTrainingBooking.findMany({
@@ -2170,25 +2178,157 @@ export class PersonalTrainingService {
         trainerId: booking.trainerId,
         clientId: booking.clientId,
         startAt: { lt: booking.startAt },
+        status: { not: PersonalBookingStatus.CANCELLED },
       },
       orderBy: { startAt: 'desc' },
-      take: 15,
+      take: 40,
     });
-    const withSheet = previous.find((row) => row.workoutSheet != null);
-    if (!withSheet?.workoutSheet) {
-      return { sheet: null };
-    }
-    const normalized = normalizeWorkoutSheet(withSheet.workoutSheet);
     const isClient = booking.clientId === user.sub;
-    const sheet = isClient
-      ? workoutSheetForClient(normalized)
-      : normalized;
+    const candidates: Array<{
+      bookingId: string;
+      date: string;
+      summary?: string;
+      sheet: WorkoutSheet;
+    }> = [];
+    for (const row of previous) {
+      if (row.workoutSheet == null) continue;
+      const normalized = normalizeWorkoutSheet(row.workoutSheet);
+      if (!workoutSheetHasProgram(normalized)) continue;
+      const asPlan = workoutSheetAsPlan(normalized);
+      const sheet = isClient ? workoutSheetForClient(asPlan) : asPlan;
+      candidates.push({
+        bookingId: row.id,
+        date: row.startAt.toISOString(),
+        summary: normalized.sessionSummaryNote?.trim() || undefined,
+        sheet,
+      });
+      if (candidates.length >= 8) break;
+    }
+    const first = candidates[0];
+    if (!first) {
+      return { sheet: null, candidates: [] };
+    }
     return {
-      sheet,
-      date: withSheet.startAt.toISOString(),
-      bookingId: withSheet.id,
-      summary: sheet.sessionSummaryNote?.trim() || undefined,
+      sheet: first.sheet,
+      date: first.date,
+      bookingId: first.bookingId,
+      summary: first.summary,
+      candidates,
     };
+  }
+
+  async listPlanApplyTargets(
+    user: JwtPayload,
+    bookingId: string,
+  ): Promise<Array<{ id: string; startAt: string; endAt: string }>> {
+    const booking = await this.getAccessibleBooking(user, bookingId);
+    if (booking.trainerId !== user.sub) {
+      throw new ForbiddenException('Только тренер записи');
+    }
+    const rows = await this.prisma.personalTrainingBooking.findMany({
+      where: {
+        trainerId: booking.trainerId,
+        clientId: booking.clientId,
+        id: { not: bookingId },
+        status: PersonalBookingStatus.CONFIRMED,
+        startAt: { gt: new Date() },
+      },
+      orderBy: { startAt: 'asc' },
+      take: 40,
+      select: { id: true, startAt: true, endAt: true },
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      startAt: row.startAt.toISOString(),
+      endAt: row.endAt.toISOString(),
+    }));
+  }
+
+  async applyPlanToBookings(
+    user: JwtPayload,
+    bookingId: string,
+    targetBookingIds: string[],
+  ): Promise<{ applied: number }> {
+    const booking = await this.getAccessibleBooking(user, bookingId);
+    if (booking.trainerId !== user.sub) {
+      throw new ForbiddenException('Только тренер записи');
+    }
+    const sourceSheet = normalizeWorkoutSheet(booking.workoutSheet);
+    if (!workoutSheetHasProgram(sourceSheet)) {
+      throw new BadRequestException(
+        'На этой записи нет программы для копирования',
+      );
+    }
+    const plan = workoutSheetAsPlan(sourceSheet);
+    const uniqueIds = [...new Set(targetBookingIds.filter(Boolean))];
+    if (uniqueIds.length === 0) {
+      throw new BadRequestException('Выберите хотя бы одну запись');
+    }
+
+    const targets = await this.prisma.personalTrainingBooking.findMany({
+      where: {
+        id: { in: uniqueIds },
+        trainerId: booking.trainerId,
+        clientId: booking.clientId,
+        status: PersonalBookingStatus.CONFIRMED,
+      },
+      include: {
+        sessionGoals: { include: { tasks: true } },
+      },
+    });
+    if (targets.length === 0) {
+      throw new BadRequestException('Подходящих записей не найдено');
+    }
+
+    const goalBlueprint = (booking.sessionGoals ?? [])
+      .filter((g) => g.title.trim())
+      .map((g, goalIndex) => ({
+        title: g.title.trim(),
+        notes: g.notes?.trim() || null,
+        sortOrder: g.sortOrder ?? goalIndex,
+        tasks: (g.tasks ?? [])
+          .filter((t) => t.title.trim())
+          .map((t, taskIndex) => ({
+            title: t.title.trim(),
+            sortOrder: t.sortOrder ?? taskIndex,
+          })),
+      }));
+
+    await this.prisma.$transaction(async (tx) => {
+      for (const target of targets) {
+        await tx.personalTrainingBooking.update({
+          where: { id: target.id },
+          data: {
+            workoutSheet: plan as unknown as Prisma.InputJsonValue,
+          },
+        });
+        await tx.personalTrainingSessionGoal.deleteMany({
+          where: { bookingId: target.id },
+        });
+        for (const goal of goalBlueprint) {
+          const created = await tx.personalTrainingSessionGoal.create({
+            data: {
+              bookingId: target.id,
+              title: goal.title,
+              notes: goal.notes,
+              sortOrder: goal.sortOrder,
+              createdById: user.sub,
+            },
+          });
+          if (goal.tasks.length > 0) {
+            await tx.personalTrainingSessionTask.createMany({
+              data: goal.tasks.map((task) => ({
+                goalId: created.id,
+                title: task.title,
+                sortOrder: task.sortOrder,
+              })),
+            });
+          }
+        }
+      }
+    });
+
+    return { applied: targets.length };
   }
 
   async getCircuitHistory(
@@ -2225,103 +2365,122 @@ export class PersonalTrainingService {
   async updateSessionPlan(
     user: JwtPayload,
     bookingId: string,
-    goals: Array<{
-      id?: string;
-      title: string;
-      notes?: string;
-      sortOrder?: number;
-      tasks?: Array<{ id?: string; title: string; sortOrder?: number }>;
-    }>,
+    goals:
+      | Array<{
+          id?: string;
+          title: string;
+          notes?: string;
+          sortOrder?: number;
+          tasks?: Array<{ id?: string; title: string; sortOrder?: number }>;
+        }>
+      | undefined,
     workoutSheet?: WorkoutSheet,
   ) {
     const booking = await this.getAccessibleBooking(user, bookingId);
-    this.ensureSessionEditable(booking);
+    this.ensureSessionEditable(booking, user);
 
     const existingGoals = booking.sessionGoals ?? [];
     const keptGoalIds = new Set<string>();
+    const isClient = booking.clientId === user.sub;
 
     await this.prisma.$transaction(async (tx) => {
-      for (const [goalIndex, goal] of goals.entries()) {
-        if (!goal.title.trim()) continue;
+      if (goals !== undefined) {
+        for (const [goalIndex, goal] of goals.entries()) {
+          if (!goal.title.trim()) continue;
 
-        const sortOrder = goal.sortOrder ?? goalIndex;
-        const taskInputs = (goal.tasks ?? []).filter((t) => t.title.trim());
+          const sortOrder = goal.sortOrder ?? goalIndex;
+          const taskInputs = (goal.tasks ?? []).filter((t) => t.title.trim());
 
-        let goalId: string;
-        if (goal.id && existingGoals.some((g) => g.id === goal.id)) {
-          goalId = goal.id;
-          keptGoalIds.add(goalId);
-          await tx.personalTrainingSessionGoal.update({
-            where: { id: goalId },
-            data: {
-              title: goal.title.trim(),
-              notes: goal.notes?.trim() || null,
-              sortOrder,
-            },
-          });
-        } else {
-          const created = await tx.personalTrainingSessionGoal.create({
-            data: {
-              bookingId,
-              title: goal.title.trim(),
-              notes: goal.notes?.trim() || null,
-              sortOrder,
-              createdById: user.sub,
-            },
-          });
-          goalId = created.id;
-          keptGoalIds.add(goalId);
-        }
-
-        const existingTasks =
-          existingGoals.find((g) => g.id === goalId)?.tasks ?? [];
-        const keptTaskIds = new Set<string>();
-
-        for (const [taskIndex, task] of taskInputs.entries()) {
-          const taskSortOrder = task.sortOrder ?? taskIndex;
-          if (task.id && existingTasks.some((t) => t.id === task.id)) {
-            keptTaskIds.add(task.id);
-            await tx.personalTrainingSessionTask.update({
-              where: { id: task.id },
+          let goalId: string;
+          if (goal.id && existingGoals.some((g) => g.id === goal.id)) {
+            goalId = goal.id;
+            keptGoalIds.add(goalId);
+            await tx.personalTrainingSessionGoal.update({
+              where: { id: goalId },
               data: {
-                title: task.title.trim(),
-                sortOrder: taskSortOrder,
+                title: goal.title.trim(),
+                notes: goal.notes?.trim() || null,
+                sortOrder,
               },
             });
           } else {
-            const createdTask = await tx.personalTrainingSessionTask.create({
+            const created = await tx.personalTrainingSessionGoal.create({
               data: {
-                goalId,
-                title: task.title.trim(),
-                sortOrder: taskSortOrder,
+                bookingId,
+                title: goal.title.trim(),
+                notes: goal.notes?.trim() || null,
+                sortOrder,
+                createdById: user.sub,
               },
             });
-            keptTaskIds.add(createdTask.id);
+            goalId = created.id;
+            keptGoalIds.add(goalId);
+          }
+
+          const existingTasks =
+            existingGoals.find((g) => g.id === goalId)?.tasks ?? [];
+          const keptTaskIds = new Set<string>();
+
+          for (const [taskIndex, task] of taskInputs.entries()) {
+            const taskSortOrder = task.sortOrder ?? taskIndex;
+            if (task.id && existingTasks.some((t) => t.id === task.id)) {
+              keptTaskIds.add(task.id);
+              await tx.personalTrainingSessionTask.update({
+                where: { id: task.id },
+                data: {
+                  title: task.title.trim(),
+                  sortOrder: taskSortOrder,
+                },
+              });
+            } else {
+              const createdTask = await tx.personalTrainingSessionTask.create({
+                data: {
+                  goalId,
+                  title: task.title.trim(),
+                  sortOrder: taskSortOrder,
+                },
+              });
+              keptTaskIds.add(createdTask.id);
+            }
+          }
+
+          const tasksToRemove = existingTasks.filter(
+            (t) => !keptTaskIds.has(t.id),
+          );
+          if (tasksToRemove.length > 0) {
+            await tx.personalTrainingSessionTask.deleteMany({
+              where: { id: { in: tasksToRemove.map((t) => t.id) } },
+            });
           }
         }
 
-        const tasksToRemove = existingTasks.filter((t) => !keptTaskIds.has(t.id));
-        if (tasksToRemove.length > 0) {
-          await tx.personalTrainingSessionTask.deleteMany({
-            where: { id: { in: tasksToRemove.map((t) => t.id) } },
+        const goalsToRemove = existingGoals.filter(
+          (g) => !keptGoalIds.has(g.id),
+        );
+        if (goalsToRemove.length > 0) {
+          await tx.personalTrainingSessionGoal.deleteMany({
+            where: { id: { in: goalsToRemove.map((g) => g.id) } },
           });
         }
       }
 
-      const goalsToRemove = existingGoals.filter((g) => !keptGoalIds.has(g.id));
-      if (goalsToRemove.length > 0) {
-        await tx.personalTrainingSessionGoal.deleteMany({
-          where: { id: { in: goalsToRemove.map((g) => g.id) } },
-        });
-      }
-
       if (workoutSheet !== undefined) {
+        const incoming = normalizeWorkoutSheet(workoutSheet);
+        let toStore = incoming;
+        if (isClient) {
+          const existing = normalizeWorkoutSheet(booking.workoutSheet);
+          const { trainerPrivateNotes: _ignored, ...publicSheet } = incoming;
+          toStore = {
+            ...publicSheet,
+            ...(existing.trainerPrivateNotes
+              ? { trainerPrivateNotes: existing.trainerPrivateNotes }
+              : {}),
+          };
+        }
         await tx.personalTrainingBooking.update({
           where: { id: bookingId },
           data: {
-            workoutSheet: normalizeWorkoutSheet(
-              workoutSheet,
-            ) as unknown as Prisma.InputJsonValue,
+            workoutSheet: toStore as unknown as Prisma.InputJsonValue,
           },
         });
       }
@@ -2536,9 +2695,7 @@ export class PersonalTrainingService {
       status,
       clientCompletedAt: booking.clientCompletedAt?.toISOString(),
       trainerCompletedAt: booking.trainerCompletedAt?.toISOString(),
-      canEdit:
-        isParticipant &&
-        booking.status === PersonalBookingStatus.CONFIRMED,
+      canEdit: this.sessionPlanEditable(booking, viewerId),
       canComplete:
         isParticipant &&
         booking.status !== PersonalBookingStatus.CANCELLED &&
@@ -2571,10 +2728,35 @@ export class PersonalTrainingService {
     };
   }
 
-  private ensureSessionEditable(booking: {
-    status: PersonalBookingStatus;
-  }) {
-    if (booking.status !== PersonalBookingStatus.CONFIRMED) {
+  private sessionPlanEditable(
+    booking: {
+      status: PersonalBookingStatus;
+      clientId: string;
+      trainerId: string;
+      trainerCompletedAt?: Date | null;
+    },
+    viewerId: string,
+  ): boolean {
+    if (booking.status === PersonalBookingStatus.CANCELLED) return false;
+    if (booking.trainerId === viewerId) {
+      return !booking.trainerCompletedAt;
+    }
+    if (booking.clientId === viewerId) {
+      return booking.status === PersonalBookingStatus.CONFIRMED;
+    }
+    return false;
+  }
+
+  private ensureSessionEditable(
+    booking: {
+      status: PersonalBookingStatus;
+      clientId: string;
+      trainerId: string;
+      trainerCompletedAt?: Date | null;
+    },
+    user: JwtPayload,
+  ) {
+    if (!this.sessionPlanEditable(booking, user.sub)) {
       throw new BadRequestException('План нельзя изменить для этой тренировки');
     }
   }

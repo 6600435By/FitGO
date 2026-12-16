@@ -403,7 +403,7 @@ export function PrepBlockEditor({
           className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-slate-600 py-3 text-sm text-slate-400 hover:border-fitgo-500/50 hover:text-fitgo-400"
         >
           <Plus className="h-4 w-4" />
-          Новый этап
+          Движение
         </button>
       )}
     </div>

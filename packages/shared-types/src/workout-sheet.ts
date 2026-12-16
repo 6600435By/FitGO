@@ -728,6 +728,11 @@ export interface WorkoutSheet {
   prepSections?: PrepSectionId[];
   /** @deprecated Используйте blocks. Оставлено для миграции старых листов. */
   mainBlock?: WorkoutMainBlock;
+  /**
+   * Явно выбранный формат (notes / custom / …).
+   * Тренеру не показывается; нужен, чтобы пустой лист не «угадывался» как сила.
+   */
+  sessionFormat?: WorkoutSessionFormatId;
   clientAge?: number;
   warmupDurationMin?: number;
   warmupNotes?: string;
@@ -1318,7 +1323,8 @@ export function strengthSetHasData(set: StrengthSetEntry): boolean {
       set.actualWeight?.trim() ||
       set.actualReps?.trim() ||
       set.actualRpe ||
-      (typeof set.actualWorkSec === 'number' && set.actualWorkSec > 0),
+      (typeof set.actualWorkSec === 'number' && set.actualWorkSec >= 0) ||
+      (typeof set.actualRestSec === 'number' && set.actualRestSec >= 0),
   );
 }
 
@@ -1467,7 +1473,19 @@ export function prepRowHasData(
   row: PrepActivityRow,
   fields: PrepFieldId[] = PREP_FIELD_IDS,
 ): boolean {
-  return fields.some((field) => Boolean(row[field]?.trim()));
+  return (
+    fields.some((field) => Boolean(row[field]?.trim())) ||
+    row.skipped === true ||
+    (typeof row.actualWorkSec === 'number' && row.actualWorkSec >= 0) ||
+    (typeof row.actualRestAfterSec === 'number' &&
+      row.actualRestAfterSec >= 0) ||
+    Boolean(
+      row.actualHr?.trim() ||
+        row.actualZone?.trim() ||
+        row.actualRpe?.trim() ||
+        row.actualNotes?.trim(),
+    )
+  );
 }
 
 function normalizePrepRow(raw: unknown): PrepActivityRow {
@@ -1725,7 +1743,21 @@ export function cardioRowHasData(
   row: CardioExerciseRow,
   fields: CardioFieldId[] = CARDIO_FIELD_IDS,
 ): boolean {
-  return fields.some((field) => Boolean(row[field]?.trim()));
+  return (
+    fields.some((field) => Boolean(row[field]?.trim())) ||
+    row.skipped === true ||
+    (typeof row.actualWorkSec === 'number' && row.actualWorkSec >= 0) ||
+    (typeof row.actualRestAfterSec === 'number' &&
+      row.actualRestAfterSec >= 0) ||
+    Boolean(
+      row.actualHr?.trim() ||
+        row.actualRpe?.trim() ||
+        row.actualZone?.trim() ||
+        row.actualPace?.trim() ||
+        row.actualDistance?.trim() ||
+        row.actualNotes?.trim(),
+    )
+  );
 }
 
 function migrateLegacyCardioRow(raw: Record<string, unknown>): CardioExerciseRow {
@@ -1781,28 +1813,42 @@ function normalizeCardioRow(
   raw: Partial<CardioExerciseRow> | Record<string, unknown> | undefined,
 ): CardioExerciseRow {
   if (!raw || typeof raw !== 'object') return createEmptyCardioRow();
-  const migrated = migrateLegacyCardioRow(raw as Record<string, unknown>);
+  const source = raw as Partial<CardioExerciseRow> & Record<string, unknown>;
+  const migrated = migrateLegacyCardioRow(source);
   const row: CardioExerciseRow = {};
   for (const field of CARDIO_FIELD_IDS) {
     row[field] = migrated[field]?.trim() ?? '';
   }
-  if (typeof migrated.actualWorkSec === 'number' && migrated.actualWorkSec >= 0) {
-    row.actualWorkSec = migrated.actualWorkSec;
+  // Fact fields must come from the original row — migrateLegacyCardioRow
+  // only maps planned columns and would drop actual* on every save.
+  if (typeof source.actualWorkSec === 'number' && source.actualWorkSec >= 0) {
+    row.actualWorkSec = source.actualWorkSec;
   }
   if (
-    typeof migrated.actualRestAfterSec === 'number' &&
-    migrated.actualRestAfterSec >= 0
+    typeof source.actualRestAfterSec === 'number' &&
+    source.actualRestAfterSec >= 0
   ) {
-    row.actualRestAfterSec = migrated.actualRestAfterSec;
+    row.actualRestAfterSec = source.actualRestAfterSec;
   }
-  if (migrated.skipped === true) row.skipped = true;
-  const actual = migrated as Partial<CardioExerciseRow>;
-  if (actual.actualHr?.trim()) row.actualHr = actual.actualHr.trim();
-  if (actual.actualRpe?.trim()) row.actualRpe = actual.actualRpe.trim();
-  if (actual.actualZone?.trim()) row.actualZone = actual.actualZone.trim();
-  if (actual.actualPace?.trim()) row.actualPace = actual.actualPace.trim();
-  if (actual.actualDistance?.trim()) row.actualDistance = actual.actualDistance.trim();
-  if (actual.actualNotes?.trim()) row.actualNotes = actual.actualNotes.trim();
+  if (source.skipped === true) row.skipped = true;
+  if (typeof source.actualHr === 'string' && source.actualHr.trim()) {
+    row.actualHr = source.actualHr.trim();
+  }
+  if (typeof source.actualRpe === 'string' && source.actualRpe.trim()) {
+    row.actualRpe = source.actualRpe.trim();
+  }
+  if (typeof source.actualZone === 'string' && source.actualZone.trim()) {
+    row.actualZone = source.actualZone.trim();
+  }
+  if (typeof source.actualPace === 'string' && source.actualPace.trim()) {
+    row.actualPace = source.actualPace.trim();
+  }
+  if (typeof source.actualDistance === 'string' && source.actualDistance.trim()) {
+    row.actualDistance = source.actualDistance.trim();
+  }
+  if (typeof source.actualNotes === 'string' && source.actualNotes.trim()) {
+    row.actualNotes = source.actualNotes.trim();
+  }
   return row;
 }
 
@@ -1870,7 +1916,15 @@ export function mobilityRowHasData(
   fields: MobilityFieldId[] = MOBILITY_FIELD_IDS,
 ): boolean {
   return Boolean(
-    row.name?.trim() || fields.some((field) => Boolean(row[field]?.trim())),
+    row.name?.trim() ||
+      fields.some((field) => Boolean(row[field]?.trim())) ||
+      row.skipped === true ||
+      (typeof row.actualWorkSec === 'number' && row.actualWorkSec >= 0) ||
+      (typeof row.actualRestAfterSec === 'number' &&
+        row.actualRestAfterSec >= 0) ||
+      row.actualRpe?.trim() ||
+      row.actualComfort?.trim() ||
+      row.actualNotes?.trim(),
   );
 }
 
@@ -1940,7 +1994,9 @@ export function createDefaultCircuit(
 
 export function createEmptyWorkoutSheet(): WorkoutSheet {
   return {
-    blocks: ['strength'],
+    blocks: [],
+    prepSections: [],
+    sessionFormat: 'notes',
     strengthExercises: [createEmptyStrengthExercise()],
     strengthSetFields: [...STRENGTH_DEFAULT_SET_FIELDS],
     cardioExercises: [createEmptyCardioRow()],
@@ -2028,10 +2084,24 @@ export function normalizeWorkoutSheet(raw: unknown): WorkoutSheet {
 
   const blockProgress = normalizeBlockProgress(data.blockProgress);
 
+  const sessionFormatIds: WorkoutSessionFormatId[] = [
+    'notes',
+    'strength',
+    'cardio',
+    'circuit',
+    'recovery',
+    'custom',
+  ];
+  const sessionFormat =
+    data.sessionFormat && sessionFormatIds.includes(data.sessionFormat)
+      ? data.sessionFormat
+      : undefined;
+
   return {
     blocks,
     prepSections,
     mainBlock: blocks[0] ?? undefined,
+    sessionFormat,
     clientAge:
       typeof data.clientAge === 'number' && data.clientAge > 0
         ? data.clientAge
@@ -2339,41 +2409,165 @@ export function isSectionCompleted(
 
 export function workoutSheetHasData(sheet: WorkoutSheet): boolean {
   const strengthFilled = sheet.strengthExercises.some(
-    (row) =>
-      row.name ||
-      row.sets.some(
-        (s) =>
-          s.load ||
-          s.weight ||
-          s.reps ||
-          s.rpe ||
-          s.restSec ||
-          s.tempo,
-      ),
+    (row) => row.name?.trim() || row.sets.some(strengthSetHasData),
   );
   const cardioFilled = sheet.cardioExercises.some((row) =>
-    cardioRowHasData(row, sheet.cardioFields ?? CARDIO_DEFAULT_FIELDS),
+    cardioRowHasData(row, CARDIO_FIELD_IDS),
+  );
+  const mobilityFilled = (sheet.mobilityExercises ?? []).some((row) =>
+    mobilityRowHasData(row, MOBILITY_FIELD_IDS),
+  );
+  const warmupFilled = (sheet.warmupActivities ?? []).some((row) =>
+    prepRowHasData(row, PREP_FIELD_IDS),
+  );
+  const cooldownFilled = (sheet.cooldownActivities ?? []).some((row) =>
+    prepRowHasData(row, PREP_FIELD_IDS),
   );
   const circuitFilled = Boolean(
-    sheet.circuit?.stations.some((s) => s.name) ||
+    sheet.circuit?.stations.some((s) => s.name?.trim()) ||
       sheet.circuit?.roundLogs.length,
   );
+  const sections = getSessionSectionIds(sheet);
   return Boolean(
     strengthFilled ||
       cardioFilled ||
+      mobilityFilled ||
+      warmupFilled ||
+      cooldownFilled ||
       circuitFilled ||
+      sections.length > 0 ||
       sheet.warmupNotes ||
       sheet.cooldownNotes ||
-      sheet.notes ||
+      sheet.notes?.trim() ||
       sheet.warmupDurationMin ||
       sheet.cooldownDurationMin ||
       sheet.strengthDurationMin ||
       sheet.cardioTotalMin ||
+      sheet.mobilityDurationMin ||
       sheet.restingHr ||
       sheet.maxHr ||
+      sheet.sessionRpe ||
       sheet.sessionCompleted ||
-      sheet.trainerPrivateNotes,
+      sheet.sessionSummaryNote?.trim() ||
+      sheet.trainerPrivateNotes?.trim(),
   );
+}
+
+/** Есть ли структура программы (этапы/упражнения), а не только текст заметки. */
+export function workoutSheetHasProgram(sheet: WorkoutSheet): boolean {
+  const normalized = normalizeWorkoutSheet(sheet);
+  if (getSessionSectionIds(normalized).length === 0) return false;
+  const strengthFilled = normalized.strengthExercises.some(
+    (row) =>
+      row.name?.trim() ||
+      row.sets.some(
+        (s) =>
+          Boolean(s.load?.trim() || s.weight?.trim() || s.reps?.trim()) ||
+          s.rpe != null ||
+          s.restSec != null ||
+          Boolean(s.tempo?.trim()),
+      ),
+  );
+  const cardioFilled = normalized.cardioExercises.some((row) =>
+    CARDIO_FIELD_IDS.some((field) => Boolean(row[field]?.trim())),
+  );
+  const mobilityFilled = (normalized.mobilityExercises ?? []).some(
+    (row) =>
+      Boolean(row.name?.trim()) ||
+      MOBILITY_FIELD_IDS.some((field) => Boolean(row[field]?.trim())),
+  );
+  const warmupFilled = (normalized.warmupActivities ?? []).some((row) =>
+    PREP_FIELD_IDS.some((field) => Boolean(row[field]?.trim())),
+  );
+  const cooldownFilled = (normalized.cooldownActivities ?? []).some((row) =>
+    PREP_FIELD_IDS.some((field) => Boolean(row[field]?.trim())),
+  );
+  const circuitFilled = Boolean(
+    normalized.circuit?.stations.some((s) => s.name?.trim()),
+  );
+  return Boolean(
+    strengthFilled ||
+      cardioFilled ||
+      mobilityFilled ||
+      warmupFilled ||
+      cooldownFilled ||
+      circuitFilled ||
+      normalized.warmupDurationMin ||
+      normalized.cooldownDurationMin ||
+      normalized.strengthDurationMin ||
+      normalized.cardioTotalMin ||
+      normalized.mobilityDurationMin,
+  );
+}
+
+function stripStrengthSetFact(set: StrengthSetEntry): StrengthSetEntry {
+  return syncStrengthSetLoad({
+    load: set.load ?? '',
+    weight: set.weight,
+    reps: set.reps,
+    rpe: set.rpe,
+    restSec: set.restSec,
+    tempo: set.tempo,
+  });
+}
+
+function stripCardioFact(row: CardioExerciseRow): CardioExerciseRow {
+  const next: CardioExerciseRow = {};
+  for (const field of CARDIO_FIELD_IDS) {
+    next[field] = row[field] ?? '';
+  }
+  return next;
+}
+
+function stripMobilityFact(row: MobilityExerciseRow): MobilityExerciseRow {
+  const next: MobilityExerciseRow = { name: row.name ?? '' };
+  for (const field of MOBILITY_FIELD_IDS) {
+    next[field] = row[field] ?? '';
+  }
+  return next;
+}
+
+function stripPrepFact(row: PrepActivityRow): PrepActivityRow {
+  const next: PrepActivityRow = {};
+  for (const field of PREP_FIELD_IDS) {
+    next[field] = row[field] ?? '';
+  }
+  return next;
+}
+
+/**
+ * План без факта сессии: для «Повторить прошлую» и «На другие даты».
+ */
+export function workoutSheetAsPlan(sheet: WorkoutSheet): WorkoutSheet {
+  const normalized = normalizeWorkoutSheet(sheet);
+  const circuit = normalized.circuit
+    ? {
+        ...normalized.circuit,
+        roundLogs: [],
+        crossfitResult: undefined,
+      }
+    : undefined;
+
+  return normalizeWorkoutSheet({
+    ...normalized,
+    strengthExercises: normalized.strengthExercises.map((ex) => ({
+      name: ex.name,
+      sets: ex.sets.map(stripStrengthSetFact),
+    })),
+    cardioExercises: normalized.cardioExercises.map(stripCardioFact),
+    mobilityExercises: normalized.mobilityExercises.map(stripMobilityFact),
+    warmupActivities: (normalized.warmupActivities ?? []).map(stripPrepFact),
+    cooldownActivities: (normalized.cooldownActivities ?? []).map(stripPrepFact),
+    circuit,
+    blockProgress: undefined,
+    sessionSummaryNote: undefined,
+    sessionCompleted: undefined,
+    sessionCompletedAt: undefined,
+    sessionStartedAt: undefined,
+    sessionEndedAt: undefined,
+    blockRestAfterSec: undefined,
+    sessionRpe: undefined,
+  });
 }
 
 export function ageFromDateOfBirth(
@@ -2512,9 +2706,16 @@ export function togglePrepSection(
     : [...current, section].sort(
         (a, b) => PREP_SECTION_IDS.indexOf(a) - PREP_SECTION_IDS.indexOf(b),
       );
-  return {
+  const withPrep: WorkoutSheet = {
     ...sheet,
     prepSections: next.length === PREP_SECTION_IDS.length ? undefined : next,
+  };
+  return {
+    ...withPrep,
+    sessionFormat: detectWorkoutSessionFormat({
+      ...withPrep,
+      sessionFormat: undefined,
+    }),
   };
 }
 
@@ -2557,10 +2758,35 @@ export function toggleWorkoutBlock(
       mobilityFields: next.mobilityFields ?? [...MOBILITY_DEFAULT_FIELDS],
     };
   }
+  if (block === 'strength' && !enabled) {
+    next = {
+      ...next,
+      strengthExercises: next.strengthExercises?.length
+        ? next.strengthExercises
+        : [createEmptyStrengthExercise()],
+      strengthSetFields:
+        next.strengthSetFields ?? [...STRENGTH_DEFAULT_SET_FIELDS],
+    };
+  }
+  if (block === 'cardio' && !enabled) {
+    next = {
+      ...next,
+      cardioExercises: next.cardioExercises?.length
+        ? next.cardioExercises
+        : [createEmptyCardioRow()],
+      cardioFields: next.cardioFields ?? [...CARDIO_DEFAULT_FIELDS],
+    };
+  }
   if (blocks.includes('circuit') && next.circuit) {
     next = ensureCircuitRoundLogs(next);
   }
-  return next;
+  return {
+    ...next,
+    sessionFormat: detectWorkoutSessionFormat({
+      ...next,
+      sessionFormat: undefined,
+    }),
+  };
 }
 
 export function ensureCircuitRoundLogs(sheet: WorkoutSheet): WorkoutSheet {
@@ -2768,6 +2994,7 @@ function sameSectionSet(
 export function detectWorkoutSessionFormat(
   sheet: WorkoutSheet,
 ): WorkoutSessionFormatId {
+  if (sheet.sessionFormat) return sheet.sessionFormat;
   const sections = getSessionSectionIds(sheet);
   if (sections.length === 0) return 'notes';
   if (sameSectionSet(sections, ['warmup', 'strength', 'cooldown'])) {
@@ -2783,13 +3010,25 @@ export function applyWorkoutSessionFormat(
   sheet: WorkoutSheet,
   format: WorkoutSessionFormatId,
 ): WorkoutSheet {
-  if (format === 'custom') return sheet;
+  if (format === 'custom') {
+    return {
+      ...sheet,
+      sessionFormat: 'custom',
+      prepSections: sheet.prepSections ?? [],
+    };
+  }
 
-  let next: WorkoutSheet = { ...sheet };
+  let next: WorkoutSheet = { ...sheet, sessionFormat: format };
 
   switch (format) {
     case 'notes':
-      next = { ...next, blocks: [], prepSections: [], mainBlock: undefined };
+      next = {
+        ...next,
+        blocks: [],
+        prepSections: [],
+        mainBlock: undefined,
+        sessionFormat: 'notes',
+      };
       break;
     case 'strength':
       next = {

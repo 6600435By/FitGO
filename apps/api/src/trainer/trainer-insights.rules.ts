@@ -45,20 +45,112 @@ export function isBirthdayThisWeek(
   return false;
 }
 
+function rowHasText(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function strengthPlanFilled(sheet: Record<string, unknown>): boolean {
+  const rows = sheet.strengthExercises;
+  if (!Array.isArray(rows)) return false;
+  return rows.some((row) => {
+    if (!row || typeof row !== 'object') return false;
+    const r = row as { name?: unknown; sets?: unknown[] };
+    if (rowHasText(r.name)) return true;
+    if (!Array.isArray(r.sets)) return false;
+    return r.sets.some((set) => {
+      if (!set || typeof set !== 'object') return false;
+      const s = set as Record<string, unknown>;
+      return (
+        rowHasText(s.load) ||
+        rowHasText(s.weight) ||
+        rowHasText(s.reps) ||
+        typeof s.rpe === 'number' ||
+        typeof s.restSec === 'number' ||
+        rowHasText(s.tempo)
+      );
+    });
+  });
+}
+
+function cardioPlanFilled(sheet: Record<string, unknown>): boolean {
+  const rows = sheet.cardioExercises;
+  if (!Array.isArray(rows)) return false;
+  return rows.some((row) => {
+    if (!row || typeof row !== 'object') return false;
+    return Object.values(row as Record<string, unknown>).some(
+      (v) => rowHasText(v) || typeof v === 'number',
+    );
+  });
+}
+
+function namedStations(sheet: Record<string, unknown>): boolean {
+  const circuit = sheet.circuit;
+  if (!circuit || typeof circuit !== 'object') return false;
+  const stations = (circuit as { stations?: unknown[] }).stations;
+  if (!Array.isArray(stations)) return false;
+  return stations.some(
+    (s) => s && typeof s === 'object' && rowHasText((s as { name?: unknown }).name),
+  );
+}
+
+function mobilityOrPrepFilled(sheet: Record<string, unknown>): boolean {
+  for (const key of [
+    'mobilityExercises',
+    'warmupActivities',
+    'cooldownActivities',
+  ] as const) {
+    const rows = sheet[key];
+    if (!Array.isArray(rows)) continue;
+    if (
+      rows.some((row) => {
+        if (!row || typeof row !== 'object') return false;
+        return Object.values(row as Record<string, unknown>).some(
+          (v) => rowHasText(v) || typeof v === 'number',
+        );
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True when the booking sheet has a real program (matches workout-sheet fields). */
 export function hasWorkoutPlan(sheet: unknown): boolean {
   if (!sheet || typeof sheet !== 'object') return false;
-  const s = sheet as {
+  const s = sheet as Record<string, unknown>;
+
+  if (strengthPlanFilled(s)) return true;
+  if (cardioPlanFilled(s)) return true;
+  if (namedStations(s)) return true;
+  if (mobilityOrPrepFilled(s)) return true;
+
+  // Legacy shapes from older drafts / tests
+  const legacy = s as {
     strength?: { exercises?: unknown[] };
     circuit?: { stations?: unknown[] };
     cardio?: unknown;
     exercises?: unknown[];
   };
-  if (Array.isArray(s.strength?.exercises) && s.strength!.exercises!.length > 0)
+  if (
+    Array.isArray(legacy.strength?.exercises) &&
+    legacy.strength!.exercises!.length > 0
+  ) {
     return true;
-  if (Array.isArray(s.circuit?.stations) && s.circuit!.stations!.length > 0)
+  }
+  if (
+    Array.isArray(legacy.circuit?.stations) &&
+    legacy.circuit!.stations!.some(
+      (st) =>
+        st &&
+        typeof st === 'object' &&
+        rowHasText((st as { name?: unknown }).name),
+    )
+  ) {
     return true;
-  if (Array.isArray(s.exercises) && s.exercises.length > 0) return true;
-  if (s.cardio) return true;
+  }
+  if (Array.isArray(legacy.exercises) && legacy.exercises.length > 0) return true;
+  if (legacy.cardio && typeof legacy.cardio === 'object') return true;
   return false;
 }
 

@@ -159,6 +159,26 @@ assert.equal(
 
 assert.equal(hasWorkoutPlan({ strength: { exercises: [{ name: 'Squat' }] } }), true);
 assert.equal(hasWorkoutPlan({ strength: { exercises: [] } }), false);
+assert.equal(
+  hasWorkoutPlan({
+    strengthExercises: [{ name: 'Присед', sets: [{ load: '60×8' }] }],
+  }),
+  true,
+);
+assert.equal(
+  hasWorkoutPlan({
+    strengthExercises: [{ name: '', sets: [{ load: '' }] }],
+    cardioExercises: [{ modality: 'Дорожка', duration: '10' }],
+  }),
+  true,
+);
+assert.equal(
+  hasWorkoutPlan({
+    strengthExercises: [{ name: '', sets: [{ load: '' }] }],
+    cardioExercises: [{ modality: '' }],
+  }),
+  false,
+);
 
 assert.equal(
   matchesControlPendingOverdue({
