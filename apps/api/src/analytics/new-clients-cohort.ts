@@ -3,6 +3,8 @@
  * Pure helpers — join registrations with sales / hall visits in memory.
  */
 
+import { isAllsportsPartnerProductName } from '@fitgo/shared-types';
+
 export type CohortRegistration = {
   clientExternalId: string;
   registeredAt: Date;
@@ -21,6 +23,8 @@ export type CohortSale = {
   soldAt: Date;
   amount: number;
   segment: string;
+  /** Product title from 1C — used to detect zero Allsports partner SKUs. */
+  productName?: string | null;
 };
 
 export type CohortVisit = {
@@ -72,6 +76,8 @@ export type NewClientsCohortResult = {
   visited: number;
   purchasedAny: number;
   purchasedMembership: number;
+  /** Cohort clients with any Allsports partner sale (0 BYN) after registration. */
+  purchasedAllsports: number;
   returned14: number;
   returned30: number;
   /** Still in club at day 30 among matured ≥30. */
@@ -96,9 +102,16 @@ export type NewClientsCohortResult = {
   byAuthor: CohortAttributionRow[];
   callbackList: CohortCallbackRow[];
   callbackTotal: number;
+  callbackReasonCounts: {
+    noVisit: number;
+    noPurchase: number;
+    both: number;
+  };
 };
 
 const MS_DAY = 86_400_000;
+
+export const ALLSPORTS_PARTNER_SEGMENT = 'allsports_partner';
 
 const SEG_LABEL: Record<string, string> = {
   membership: 'Абонементы',
@@ -110,6 +123,7 @@ const SEG_LABEL: Record<string, string> = {
   corporate: 'Корпо',
   other: 'Прочее',
   unclassified: 'Не разнесено',
+  [ALLSPORTS_PARTNER_SEGMENT]: 'Allsports (партнёр)',
 };
 
 const PURCHASE_BUCKETS: Array<{
@@ -145,6 +159,21 @@ const PURCHASE_BUCKETS: Array<{
   },
 ];
 
+/** Paid cash sale OR zero Allsports partner SKU (partner pays monthly). */
+export function isCohortQualifyingSale(sale: CohortSale): boolean {
+  if (!sale.clientExternalId) return false;
+  if (sale.amount > 0) return true;
+  if (sale.amount !== 0) return false;
+  return isAllsportsPartnerProductName(sale.productName);
+}
+
+export function cohortSaleSegment(sale: CohortSale): string {
+  if (sale.amount <= 0 && isAllsportsPartnerProductName(sale.productName)) {
+    return ALLSPORTS_PARTNER_SEGMENT;
+  }
+  return sale.segment;
+}
+
 export function daysBetween(from: Date, to: Date): number {
   const a = Date.UTC(from.getFullYear(), from.getMonth(), from.getDate());
   const b = Date.UTC(to.getFullYear(), to.getMonth(), to.getDate());
@@ -176,6 +205,7 @@ type ClientJourney = {
   firstSegment: string | null;
   purchasedAny: boolean;
   purchasedMembership: boolean;
+  purchasedAllsports: boolean;
   returned14: boolean;
   returned30: boolean;
   retained30: boolean;
@@ -191,7 +221,7 @@ function buildJourneys(
 ): ClientJourney[] {
   const salesByClient = new Map<string, CohortSale[]>();
   for (const s of sales) {
-    if (!s.clientExternalId || s.amount <= 0) continue;
+    if (!isCohortQualifyingSale(s)) continue;
     const list = salesByClient.get(s.clientExternalId) ?? [];
     list.push(s);
     salesByClient.set(s.clientExternalId, list);
@@ -217,18 +247,35 @@ function buildJourneys(
       (s) => s.soldAt.getTime() >= startOfDay(reg.registeredAt).getTime(),
     );
     const firstPaid = clientSales[0] ?? null;
+    const firstSegment = firstPaid ? cohortSaleSegment(firstPaid) : null;
+    const partnerSale =
+      clientSales.find(
+        (s) => cohortSaleSegment(s) === ALLSPORTS_PARTNER_SEGMENT,
+      ) ?? null;
     const membershipSale =
-      clientSales.find((s) => s.segment === 'membership') ?? null;
+      clientSales.find(
+        (s) =>
+          s.amount > 0 && cohortSaleSegment(s) === 'membership',
+      ) ?? null;
 
-    const clientVisits = (
+    const hallVisits = (
       visitsByClient.get(reg.clientExternalId) ?? []
     ).filter((d) => d.getTime() >= startOfDay(reg.registeredAt).getTime());
-    const firstVisit = clientVisits[0] ?? null;
+
+    // Any Allsports partner sale without turnstile still counts as a club visit
+    // for the funnel (service was rendered). Do not invent hall rows for heatmap,
+    // and do not treat ordinary cash sales as visits.
+    let firstVisit = hallVisits[0] ?? null;
+    if (!firstVisit && partnerSale) {
+      firstVisit = partnerSale.soldAt;
+    }
+
     let returned14 = false;
     let returned30 = false;
-    if (firstVisit) {
-      for (let i = 1; i < clientVisits.length; i++) {
-        const gap = daysBetween(firstVisit, clientVisits[i]!);
+    if (hallVisits.length > 0) {
+      const firstHall = hallVisits[0]!;
+      for (let i = 1; i < hallVisits.length; i++) {
+        const gap = daysBetween(firstHall, hallVisits[i]!);
         if (gap > 0 && gap <= 14) returned14 = true;
         if (gap > 0 && gap <= 30) returned30 = true;
       }
@@ -250,19 +297,20 @@ function buildJourneys(
       daysToPurchase: firstPaid
         ? daysBetween(reg.registeredAt, firstPaid.soldAt)
         : null,
-      firstSegment: firstPaid?.segment ?? null,
+      firstSegment,
       purchasedAny: Boolean(firstPaid),
       purchasedMembership: Boolean(membershipSale),
+      purchasedAllsports: Boolean(partnerSale),
       returned14,
       returned30,
       retained30:
         ageDays >= 30 &&
         (hasActiveMem ||
-          hasVisitInWindow(clientVisits, day30, 30, regDay)),
+          hasVisitInWindow(hallVisits, day30, 30, regDay)),
       retained90:
         ageDays >= 90 &&
         (hasActiveMem ||
-          hasVisitInWindow(clientVisits, day90, 30, regDay)),
+          hasVisitInWindow(hallVisits, day90, 30, regDay)),
     };
   });
 }
@@ -406,11 +454,23 @@ export function buildNewClientsCohort(params: {
     })
     .filter((r): r is CohortCallbackRow => r != null);
 
+  let noVisit = 0;
+  let noPurchase = 0;
+  let both = 0;
+  for (const row of callbackCandidates) {
+    const hasVisit = row.reasons.includes('no_visit');
+    const hasPurchase = row.reasons.includes('no_purchase');
+    if (hasVisit && hasPurchase) both += 1;
+    else if (hasVisit) noVisit += 1;
+    else if (hasPurchase) noPurchase += 1;
+  }
+
   return {
     registered: journeys.length,
     visited: journeys.filter((j) => j.firstVisitAt).length,
     purchasedAny: journeys.filter((j) => j.purchasedAny).length,
     purchasedMembership: journeys.filter((j) => j.purchasedMembership).length,
+    purchasedAllsports: journeys.filter((j) => j.purchasedAllsports).length,
     returned14: matured14.filter((j) => j.returned14).length,
     returned30: matured30.filter((j) => j.returned30).length,
     retained30: matured30.filter((j) => j.retained30).length,
@@ -432,6 +492,7 @@ export function buildNewClientsCohort(params: {
     byAuthor: attribution(journeys, (j) => j.reg.authorName),
     callbackList: callbackCandidates.slice(0, callbackLimit),
     callbackTotal: callbackCandidates.length,
+    callbackReasonCounts: { noVisit, noPurchase, both },
   };
 }
 

@@ -65,6 +65,7 @@ export function ClubAnalyticsPanel({
   onFilterSegment?: (segment: string) => void;
 }) {
   const [debtOpen, setDebtOpen] = useState<'client' | 'staff' | null>(null);
+  const [callbackOpen, setCallbackOpen] = useState(false);
   const {
     money: m,
     members,
@@ -483,6 +484,11 @@ export function ClubAnalyticsPanel({
                       denom > 0
                         ? Math.round((n / denom) * 1000) / 10
                         : 0;
+                    const allsportsNote =
+                      label === 'Что-то оплатил' &&
+                      (cohort.funnel.purchasedAllsports ?? 0) > 0
+                        ? ` · в т.ч. Allsports ${cohort.funnel.purchasedAllsports}`
+                        : '';
                     return (
                       <li key={label}>
                         <div className="flex justify-between gap-2">
@@ -490,6 +496,7 @@ export function ClubAnalyticsPanel({
                           <span className="tabular-nums text-slate-400">
                             {n}
                             {denom > 0 ? ` · ${pct}%` : ''}
+                            {allsportsNote}
                           </span>
                         </div>
                         <div className="mt-1 h-1.5 rounded-full bg-slate-800">
@@ -541,8 +548,10 @@ export function ClubAnalyticsPanel({
                   </ul>
                 </div>
               )}
-              {(cohort.bySource.length > 0 || cohort.byAuthor.length > 0) && (
-                <div className="mt-3 grid gap-3 md:grid-cols-2">
+              {(cohort.bySource.length > 0 ||
+                cohort.byAuthor.length > 0 ||
+                (cohort.allsportsChannel?.totalClients ?? 0) > 0) && (
+                <div className="mt-3 grid gap-3 md:grid-cols-2 lg:grid-cols-3">
                   {cohort.bySource.length > 0 && (
                     <div className="card">
                       <p className="mb-2 text-sm font-medium">По источнику</p>
@@ -579,69 +588,134 @@ export function ClubAnalyticsPanel({
                       </ul>
                     </div>
                   )}
+                  {(cohort.allsportsChannel?.totalClients ?? 0) > 0 && (
+                    <div className="card">
+                      <p className="mb-2 text-sm font-medium">
+                        Канал Allsports
+                      </p>
+                      <ul className="space-y-1 text-sm text-slate-300">
+                        <li className="flex justify-between gap-2">
+                          <span>Всего с продажей</span>
+                          <span className="tabular-nums text-slate-400">
+                            {cohort.allsportsChannel.totalClients}
+                          </span>
+                        </li>
+                        <li className="flex justify-between gap-2">
+                          <span>Новые (рег. в периоде)</span>
+                          <span className="tabular-nums text-slate-400">
+                            {cohort.allsportsChannel.newClients}
+                          </span>
+                        </li>
+                        <li className="flex justify-between gap-2">
+                          <span>С проходом турникета</span>
+                          <span className="tabular-nums text-slate-400">
+                            {cohort.allsportsChannel.withHallVisit}
+                          </span>
+                        </li>
+                      </ul>
+                      <p className="mt-2 text-[11px] leading-snug text-slate-500">
+                        В кассу 0 · партнёр закрывает месяц · сумма в корпо
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
-              {cohort.callbackList.length > 0 && (
-                <div className="card mt-3 overflow-x-auto">
-                  <p className="mb-2 text-sm font-medium">
-                    Без визита / без покупки
-                    {cohort.callbackTotal > cohort.callbackList.length
-                      ? ` (показаны ${cohort.callbackList.length} из ${cohort.callbackTotal})`
-                      : ` (${cohort.callbackTotal})`}
-                  </p>
-                  <table className="w-full min-w-[520px] text-left text-sm">
-                    <thead className="text-xs text-slate-500">
-                      <tr>
-                        <th className="px-2 py-1 font-medium">Клиент</th>
-                        <th className="px-2 py-1 font-medium">Телефон</th>
-                        <th className="px-2 py-1 font-medium">Рег.</th>
-                        <th className="px-2 py-1 font-medium">Визит</th>
-                        <th className="px-2 py-1 font-medium">Оплата</th>
-                        <th className="px-2 py-1 font-medium">Причина</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {cohort.callbackList.map((row) => (
-                        <tr
-                          key={row.clientExternalId}
-                          className="border-t border-slate-800"
-                        >
-                          <td className="px-2 py-1.5">
-                            {row.name ?? '—'}
-                            {row.duplicatePhone && (
-                              <span
-                                className="ml-1 text-[10px] text-amber-400"
-                                title="Тот же телефон у другой карточки"
-                              >
-                                дубль тел.
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-2 py-1.5 tabular-nums text-slate-400">
-                            {row.phone ?? '—'}
-                          </td>
-                          <td className="px-2 py-1.5 tabular-nums text-slate-400">
-                            {row.registeredAt}
-                          </td>
-                          <td className="px-2 py-1.5 tabular-nums text-slate-400">
-                            {row.firstVisitAt ?? '—'}
-                          </td>
-                          <td className="px-2 py-1.5 tabular-nums text-slate-400">
-                            {row.firstPaidAt ?? '—'}
-                          </td>
-                          <td className="px-2 py-1.5 text-slate-400">
-                            {row.reasons
-                              .map((r) =>
-                                r === 'no_visit'
-                                  ? 'Не был в зале'
-                                  : 'Не купил',
-                              )
-                              .join(' · ')}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+              {cohort.callbackTotal > 0 && (
+                <div className="card mt-3">
+                  <button
+                    type="button"
+                    className="flex w-full items-start justify-between gap-3 text-left"
+                    onClick={() => setCallbackOpen((v) => !v)}
+                    aria-expanded={callbackOpen}
+                  >
+                    <div>
+                      <p className="text-sm font-medium">
+                        Без визита / без покупки ({cohort.callbackTotal})
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Не был в зале{' '}
+                        <span className="tabular-nums text-slate-400">
+                          {cohort.callbackReasonCounts?.noVisit ?? 0}
+                        </span>
+                        {' · '}
+                        Не купил{' '}
+                        <span className="tabular-nums text-slate-400">
+                          {cohort.callbackReasonCounts?.noPurchase ?? 0}
+                        </span>
+                        {' · '}
+                        Оба{' '}
+                        <span className="tabular-nums text-slate-400">
+                          {cohort.callbackReasonCounts?.both ?? 0}
+                        </span>
+                      </p>
+                    </div>
+                    <span className="shrink-0 text-xs text-slate-500">
+                      {callbackOpen ? 'Свернуть' : 'Показать список'}
+                    </span>
+                  </button>
+                  {callbackOpen && (
+                    <div className="mt-3 max-h-72 overflow-auto border-t border-slate-800 pt-2">
+                      {cohort.callbackTotal > cohort.callbackList.length && (
+                        <p className="mb-2 text-[11px] text-slate-500">
+                          Показаны {cohort.callbackList.length} из{' '}
+                          {cohort.callbackTotal}
+                        </p>
+                      )}
+                      <table className="w-full min-w-[520px] text-left text-sm">
+                        <thead className="sticky top-0 z-10 bg-slate-900 text-xs text-slate-500">
+                          <tr>
+                            <th className="px-2 py-1 font-medium">Клиент</th>
+                            <th className="px-2 py-1 font-medium">Телефон</th>
+                            <th className="px-2 py-1 font-medium">Рег.</th>
+                            <th className="px-2 py-1 font-medium">Визит</th>
+                            <th className="px-2 py-1 font-medium">Оплата</th>
+                            <th className="px-2 py-1 font-medium">Причина</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {cohort.callbackList.map((row) => (
+                            <tr
+                              key={row.clientExternalId}
+                              className="border-t border-slate-800"
+                            >
+                              <td className="px-2 py-1.5">
+                                {row.name ?? '—'}
+                                {row.duplicatePhone && (
+                                  <span
+                                    className="ml-1 text-[10px] text-amber-400"
+                                    title="Тот же телефон у другой карточки"
+                                  >
+                                    дубль тел.
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-2 py-1.5 tabular-nums text-slate-400">
+                                {row.phone ?? '—'}
+                              </td>
+                              <td className="px-2 py-1.5 tabular-nums text-slate-400">
+                                {row.registeredAt}
+                              </td>
+                              <td className="px-2 py-1.5 tabular-nums text-slate-400">
+                                {row.firstVisitAt ?? '—'}
+                              </td>
+                              <td className="px-2 py-1.5 tabular-nums text-slate-400">
+                                {row.firstPaidAt ?? '—'}
+                              </td>
+                              <td className="px-2 py-1.5 text-slate-400">
+                                {row.reasons
+                                  .map((r) =>
+                                    r === 'no_visit'
+                                      ? 'Не был в зале'
+                                      : 'Не купил',
+                                  )
+                                  .join(' · ')}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               )}
             </>

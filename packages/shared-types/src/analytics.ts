@@ -1,5 +1,29 @@
 /** Club + staff analytics reports for /super-admin/analytics. */
 
+/**
+ * Zero-price Allsports partner SKUs from 1C (partner pays monthly → corpo).
+ * Matches bioimpedance, reformer, and «олл спортс Allsports» pack / group.
+ */
+export function isAllsportsPartnerProductName(
+  productName: string | null | undefined,
+): boolean {
+  const s = (productName ?? '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return false;
+  const hasAllsports = /allsports|all\s*sports/.test(s);
+  const hasOllSport = /олл\s*спорт|ол\s*спорт/.test(s);
+  const hasBio = /биоимпеданс|bio.?imped|биоимп/.test(s);
+  if (hasBio && (hasAllsports || hasOllSport)) return true;
+  if (!hasAllsports && !hasOllSport) return false;
+  if (/реформер|reformer/.test(s)) return true;
+  // Pack / group: both «олл спортс» and Allsports (incl. typo «гупповое»).
+  if (hasOllSport && hasAllsports) return true;
+  return false;
+}
+
 export type AnalyticsCompareMode = 'prev' | 'yoy' | 'custom';
 
 export type AnalyticsDepartment =
@@ -210,6 +234,8 @@ export interface ClubAnalyticsNewClientsCohort {
     visited: number;
     purchasedAny: number;
     purchasedMembership: number;
+    /** Among purchasedAny: first/partner touch was Allsports zero sale. */
+    purchasedAllsports: number;
     /** Second visit ≤30d after first — among matured ≥30. */
     returned30: number;
     retained30: number;
@@ -235,6 +261,15 @@ export interface ClubAnalyticsNewClientsCohort {
     purchasedAny: number;
     purchasedMembership: number;
   }>;
+  /**
+   * Allsports partner channel for the selected period (by zero SKU sale date).
+   * Not sourced from 1C «Источник» — nomenclature only.
+   */
+  allsportsChannel: {
+    totalClients: number;
+    newClients: number;
+    withHallVisit: number;
+  };
   callbackList: Array<{
     clientExternalId: string;
     name: string | null;
@@ -246,6 +281,12 @@ export interface ClubAnalyticsNewClientsCohort {
     reasons: Array<'no_purchase' | 'no_visit'>;
   }>;
   callbackTotal: number;
+  /** Full-list reason tallies (not capped by callbackList length). */
+  callbackReasonCounts: {
+    noVisit: number;
+    noPurchase: number;
+    both: number;
+  };
 }
 
 export interface ClubAnalyticsVisits {

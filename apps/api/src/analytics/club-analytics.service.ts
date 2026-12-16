@@ -16,6 +16,7 @@ import {
   DEFAULT_CLUB_WORKING_HOURS,
   DAY_OF_WEEK_KEYS,
   inferPaymentFromBasis,
+  isAllsportsPartnerProductName,
   isComplimentarySessionTitle,
   isMultiVisitPackSale,
   isPtAllSportsSession,
@@ -66,6 +67,7 @@ import {
 import {
   buildNewClientsCohort,
   conversionPct,
+  isCohortQualifyingSale,
   type CohortRegistration,
   type CohortSale,
   type CohortVisit,
@@ -224,7 +226,9 @@ export class ClubAnalyticsService {
         : Promise.resolve(null),
       this.installmentsSnapshot(clubId),
       this.debtSnapshot(clubId),
-      this.newClientsCohortBlock(clubId, params.from, params.to),
+      this.newClientsCohortBlock(clubId, params.from, params.to, {
+        includeAllsportsChannel: true,
+      }),
       this.newClientsCohortBlock(clubId, compareFrom, compareTo),
     ]);
 
@@ -955,6 +959,7 @@ export class ClubAnalyticsService {
           visited: 0,
           purchasedAny: 0,
           purchasedMembership: 0,
+          purchasedAllsports: 0,
           returned30: 0,
           retained30: 0,
           retained90: 0,
@@ -963,8 +968,14 @@ export class ClubAnalyticsService {
         firstPurchaseBySegment: [],
         bySource: [],
         byAuthor: [],
+        allsportsChannel: {
+          totalClients: 0,
+          newClients: 0,
+          withHallVisit: 0,
+        },
         callbackList: [],
         callbackTotal: 0,
+        callbackReasonCounts: { noVisit: 0, noPurchase: 0, both: 0 },
       };
     }
 
@@ -1080,6 +1091,7 @@ export class ClubAnalyticsService {
         visited: cur.cohort.visited,
         purchasedAny: cur.cohort.purchasedAny,
         purchasedMembership: cur.cohort.purchasedMembership,
+        purchasedAllsports: cur.cohort.purchasedAllsports,
         returned30: cur.cohort.returned30,
         retained30: cur.cohort.retained30,
         retained90: cur.cohort.retained90,
@@ -1088,12 +1100,29 @@ export class ClubAnalyticsService {
       firstPurchaseBySegment: cur.cohort.firstPurchaseBySegment,
       bySource: cur.cohort.bySource,
       byAuthor: cur.cohort.byAuthor,
+      allsportsChannel: cur.allsportsChannel ?? {
+        totalClients: 0,
+        newClients: 0,
+        withHallVisit: 0,
+      },
       callbackList: cur.cohort.callbackList,
       callbackTotal: cur.cohort.callbackTotal,
+      callbackReasonCounts: cur.cohort.callbackReasonCounts,
     };
   }
 
-  private async newClientsCohortBlock(clubId: string, from: string, to: string) {
+  private async newClientsCohortBlock(
+    clubId: string,
+    from: string,
+    to: string,
+    opts?: { includeAllsportsChannel?: boolean },
+  ) {
+    const includeAllsportsChannel = opts?.includeAllsportsChannel === true;
+    const emptyChannel = {
+      totalClients: 0,
+      newClients: 0,
+      withHallVisit: 0,
+    };
     const { start, end } = rangeBounds(from, to);
     // Observe behavior until today (Minsk), not period end — purchase after
     // `to` still counts for a cohort registered inside the period.
@@ -1110,6 +1139,7 @@ export class ClubAnalyticsService {
         available: false as const,
         unavailableHint:
           'Нет выгрузки регистраций — опубликуйте GET /v1/clients/registered и обновите из 1С',
+        allsportsChannel: emptyChannel,
         cohort: buildNewClientsCohort({
           registrations: [],
           sales: [],
@@ -1154,6 +1184,9 @@ export class ClubAnalyticsService {
       return {
         available: true as const,
         unavailableHint: null as string | null,
+        allsportsChannel: includeAllsportsChannel
+          ? await this.allsportsChannelBlock(clubId, from, to)
+          : emptyChannel,
         cohort: buildNewClientsCohort({
           registrations: [],
           sales: [],
@@ -1170,53 +1203,57 @@ export class ClubAnalyticsService {
     const earliestDay = earliestReg.toISOString().slice(0, 10);
 
     const payrollSegs = await loadPayrollSegmentSets(this.config);
-    const [salesRaw, visitsRaw, activeSnaps] = await Promise.all([
-      this.prisma.saleTransaction.findMany({
-        where: {
-          clubId,
-          isActive: true,
-          paidAt: { not: null },
-          amount: { gt: 0 },
-          clientExternalId: { in: clientIds },
-          soldAt: { gte: earliestReg, lte: observeEnd },
-        },
-        select: {
-          clientExternalId: true,
-          soldAt: true,
-          amount: true,
-          productName: true,
-          productExternalId: true,
-          saleType: true,
-        },
-      }),
-      this.prisma.clubHallVisit.findMany({
-        where: {
-          clubId,
-          isActive: true,
-          clientExternalId: { in: clientIds },
-          visitDate: {
-            gte: earliestDay,
-            lte: todayIso,
+    const [salesRaw, visitsRaw, activeSnaps, allsportsChannel] =
+      await Promise.all([
+        this.prisma.saleTransaction.findMany({
+          where: {
+            clubId,
+            isActive: true,
+            paidAt: { not: null },
+            clientExternalId: { in: clientIds },
+            soldAt: { gte: earliestReg, lte: observeEnd },
+            OR: [{ amount: { gt: 0 } }, { amount: 0 }],
           },
-        },
-        select: {
-          clientExternalId: true,
-          visitDate: true,
-          checkIn: true,
-        },
-      }),
-      this.prisma.clubMembershipSnapshot.findMany({
-        where: {
-          clubId,
-          clientExternalId: { in: clientIds },
-          OR: [
-            { status: null },
-            { status: { not: 'EXPIRED' } },
-          ],
-        },
-        select: { clientExternalId: true, status: true },
-      }),
-    ]);
+          select: {
+            clientExternalId: true,
+            soldAt: true,
+            amount: true,
+            productName: true,
+            productExternalId: true,
+            saleType: true,
+          },
+        }),
+        this.prisma.clubHallVisit.findMany({
+          where: {
+            clubId,
+            isActive: true,
+            clientExternalId: { in: clientIds },
+            visitDate: {
+              gte: earliestDay,
+              lte: todayIso,
+            },
+          },
+          select: {
+            clientExternalId: true,
+            visitDate: true,
+            checkIn: true,
+          },
+        }),
+        this.prisma.clubMembershipSnapshot.findMany({
+          where: {
+            clubId,
+            clientExternalId: { in: clientIds },
+            OR: [
+              { status: null },
+              { status: { not: 'EXPIRED' } },
+            ],
+          },
+          select: { clientExternalId: true, status: true },
+        }),
+        includeAllsportsChannel
+          ? this.allsportsChannelBlock(clubId, from, to)
+          : Promise.resolve(emptyChannel),
+      ]);
 
     const sales: CohortSale[] = salesRaw
       .filter((s): s is typeof s & { clientExternalId: string } =>
@@ -1226,13 +1263,15 @@ export class ClubAnalyticsService {
         clientExternalId: s.clientExternalId,
         soldAt: s.soldAt,
         amount: s.amount,
+        productName: s.productName,
         segment: classifyAnalyticsSegment(
           s.saleType ?? undefined,
           s.productName,
           s.productExternalId,
           payrollSegs,
         ),
-      }));
+      }))
+      .filter(isCohortQualifyingSale);
 
     const visits: CohortVisit[] = visitsRaw
       .filter((v): v is typeof v & { clientExternalId: string } =>
@@ -1256,6 +1295,7 @@ export class ClubAnalyticsService {
     return {
       available: true as const,
       unavailableHint: null as string | null,
+      allsportsChannel,
       cohort: buildNewClientsCohort({
         registrations,
         sales,
@@ -1264,6 +1304,74 @@ export class ClubAnalyticsService {
         activeMemberships,
         callbackLimit: 200,
       }),
+    };
+  }
+
+  /**
+   * Unique clients with a zero Allsports partner sale in [from, to].
+   * New = registration date also in the period; hall = turnstile in period.
+   */
+  private async allsportsChannelBlock(
+    clubId: string,
+    from: string,
+    to: string,
+  ): Promise<{
+    totalClients: number;
+    newClients: number;
+    withHallVisit: number;
+  }> {
+    const { start, end } = rangeBounds(from, to);
+    const partnerSales = await this.prisma.saleTransaction.findMany({
+      where: {
+        clubId,
+        isActive: true,
+        paidAt: { not: null },
+        amount: 0,
+        soldAt: { gte: start, lte: end },
+        clientExternalId: { not: null },
+      },
+      select: {
+        clientExternalId: true,
+        productName: true,
+      },
+    });
+    const clientIds = [
+      ...new Set(
+        partnerSales
+          .filter((s) => isAllsportsPartnerProductName(s.productName))
+          .map((s) => s.clientExternalId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    if (clientIds.length === 0) {
+      return { totalClients: 0, newClients: 0, withHallVisit: 0 };
+    }
+
+    const [newRegs, hallRows] = await Promise.all([
+      this.prisma.clubClientRegistration.findMany({
+        where: {
+          clubId,
+          clientExternalId: { in: clientIds },
+          registeredAt: { gte: start, lte: end },
+        },
+        select: { clientExternalId: true },
+      }),
+      this.prisma.clubHallVisit.findMany({
+        where: {
+          clubId,
+          isActive: true,
+          clientExternalId: { in: clientIds },
+          visitDate: { gte: from, lte: to },
+        },
+        select: { clientExternalId: true },
+        distinct: ['clientExternalId'],
+      }),
+    ]);
+
+    return {
+      totalClients: clientIds.length,
+      newClients: new Set(newRegs.map((r) => r.clientExternalId)).size,
+      withHallVisit: hallRows.filter((h) => h.clientExternalId).length,
     };
   }
 
@@ -1398,19 +1506,26 @@ export class ClubAnalyticsService {
       select: {
         clientExternalId: true,
         soldAt: true,
+        amount: true,
         productName: true,
         productExternalId: true,
         saleType: true,
       },
     });
+    const withoutZeroAllsports = all.filter(
+      (s) =>
+        !(
+          s.amount === 0 && isAllsportsPartnerProductName(s.productName)
+        ),
+    );
     if (!payrollSegs) {
-      return all.filter(
+      return withoutZeroAllsports.filter(
         (s) =>
           /абонемент|membership|abon/i.test(s.productName ?? '') ||
           /абонемент|membership|abon/i.test(s.saleType ?? ''),
       );
     }
-    return all.filter((s) => {
+    return withoutZeroAllsports.filter((s) => {
       // Analytics membership only — exclude reformers that sit in membership 1C set.
       const seg = classifyAnalyticsSegment(
         s.saleType ?? undefined,

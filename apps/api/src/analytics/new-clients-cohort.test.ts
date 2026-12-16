@@ -2,6 +2,7 @@
  * Run: cd apps/api && npx ts-node --transpile-only -r tsconfig-paths/register src/analytics/new-clients-cohort.test.ts
  */
 import assert from 'node:assert/strict';
+import { isAllsportsPartnerProductName } from '@fitgo/shared-types';
 import {
   addCalendarDays,
   buildNewClientsCohort,
@@ -12,6 +13,18 @@ import {
   type CohortSale,
   type CohortVisit,
 } from './new-clients-cohort';
+
+assert.equal(
+  isAllsportsPartnerProductName('Allsports БИОИМПЕДАНС'),
+  true,
+);
+assert.equal(isAllsportsPartnerProductName('Allsports РЕФОРМЕР'), true);
+assert.equal(isAllsportsPartnerProductName('Олл спортс Allsports'), true);
+assert.equal(
+  isAllsportsPartnerProductName('олл спортс Allsports гупповое'),
+  true,
+);
+assert.equal(isAllsportsPartnerProductName('VIP Безлимит'), false);
 
 function d(iso: string): Date {
   return new Date(`${iso}T12:00:00`);
@@ -302,6 +315,92 @@ assert.equal(median([]), null);
   });
   assert.equal(r.bySource.find((s) => s.key === 'Instagram')?.registered, 2);
   assert.equal(r.byAuthor.find((s) => s.key === 'Ann')?.purchasedMembership, 1);
+}
+
+{
+  // Zero Allsports partner sale → visit + purchase, not membership, not callback.
+  const r = buildNewClientsCohort({
+    registrations: [reg('stolyarova', '2026-12-01')],
+    sales: [
+      {
+        clientExternalId: 'stolyarova',
+        soldAt: d('2026-12-07'),
+        amount: 0,
+        segment: 'unclassified',
+        productName: 'олл спортс Allsports групповое',
+      },
+    ],
+    visits: [],
+    asOf: d('2026-12-16'),
+  });
+  assert.equal(r.purchasedAny, 1);
+  assert.equal(r.purchasedMembership, 0);
+  assert.equal(r.purchasedAllsports, 1);
+  assert.equal(r.visited, 1);
+  assert.equal(r.callbackTotal, 0);
+  assert.equal(r.firstPurchaseBySegment[0]?.segment, 'allsports_partner');
+  assert.equal(r.firstPurchaseBySegment[0]?.label, 'Allsports (партнёр)');
+  assert.deepEqual(r.callbackReasonCounts, {
+    noVisit: 0,
+    noPurchase: 0,
+    both: 0,
+  });
+}
+
+{
+  // Random zero gift without Allsports tokens must not count as purchase.
+  const r = buildNewClientsCohort({
+    registrations: [reg('x', '2026-12-01')],
+    sales: [
+      {
+        clientExternalId: 'x',
+        soldAt: d('2026-12-02'),
+        amount: 0,
+        segment: 'spa',
+        productName: 'Пробный массаж беспл.',
+      },
+    ],
+    visits: [],
+    asOf: d('2026-12-16'),
+  });
+  assert.equal(r.purchasedAny, 0);
+  assert.equal(r.visited, 0);
+  assert.equal(r.callbackTotal, 1);
+  assert.deepEqual(r.callbackReasonCounts, {
+    noVisit: 0,
+    noPurchase: 0,
+    both: 1,
+  });
+}
+
+{
+  // Paid shop first, then Allsports zero → still visit + purchasedAllsports.
+  const r = buildNewClientsCohort({
+    registrations: [reg('y', '2026-12-01')],
+    sales: [
+      {
+        clientExternalId: 'y',
+        soldAt: d('2026-12-02'),
+        amount: 15,
+        segment: 'shop',
+        productName: 'Вода',
+      },
+      {
+        clientExternalId: 'y',
+        soldAt: d('2026-12-05'),
+        amount: 0,
+        segment: 'unclassified',
+        productName: 'Allsports РЕФОРМЕР',
+      },
+    ],
+    visits: [],
+    asOf: d('2026-12-16'),
+  });
+  assert.equal(r.purchasedAny, 1);
+  assert.equal(r.purchasedAllsports, 1);
+  assert.equal(r.visited, 1);
+  assert.equal(r.callbackTotal, 0);
+  assert.equal(r.firstPurchaseBySegment[0]?.segment, 'shop');
 }
 
 console.log('new-clients-cohort.test.ts: ok');
