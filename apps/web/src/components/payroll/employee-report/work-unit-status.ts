@@ -274,17 +274,36 @@ export function sumSold(units: WorkUnit[]): number {
   return units.reduce((acc, u) => acc + unitSoldMinor(u), 0);
 }
 
+/** Late-pay prior-period earn — shown in a dedicated block, not the main list. */
+export function isLatePayPriorPeriodUnit(u: WorkUnit): boolean {
+  if (u.latePayPriorPeriod) return true;
+  const id = String(u.id ?? '');
+  return id.startsWith('ptlate:') || id.startsWith('spalate:');
+}
+
 export function filterUnitsByKind(
   units: WorkUnit[],
   kind: 'PT' | 'GROUP' | 'SPA' | 'SHIFT' | 'GIFTS' | 'REFORMER',
 ): WorkUnit[] {
-  if (kind === 'REFORMER') return units.filter(isReformerWorkUnit);
+  if (kind === 'REFORMER') {
+    return units.filter((u) => isReformerWorkUnit(u) && !isLatePayPriorPeriodUnit(u));
+  }
   if (kind === 'GIFTS') return units.filter((u) => u.isComplimentary);
   if (kind === 'PT') {
-    return units.filter((u) => u.kind === 'PT' && !isReformerWorkUnit(u));
+    return units.filter(
+      (u) =>
+        u.kind === 'PT' &&
+        !isReformerWorkUnit(u) &&
+        !isLatePayPriorPeriodUnit(u),
+    );
   }
   if (kind === 'GROUP') {
     return units.filter((u) => u.kind === 'GROUP' && !isReformerWorkUnit(u));
+  }
+  if (kind === 'SPA') {
+    return units.filter(
+      (u) => u.kind === 'SPA' && !isLatePayPriorPeriodUnit(u),
+    );
   }
   return units.filter((u) => u.kind === kind);
 }

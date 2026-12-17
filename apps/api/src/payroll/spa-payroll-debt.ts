@@ -6,11 +6,33 @@ export const PAYROLL_DEBT_HINT = 'Долг, в расчёт не входит';
 /** Manager/SA permanently removed the unit from payroll. */
 export const PAYROLL_EXCLUDED_HINT = 'Снято с ЗП';
 /**
- * SPA visit in this period was settled later — earn belongs to the payment month.
- * Prefix so UI / demotion can match without parsing the date suffix.
+ * Visit in this period was settled later — earn belongs to the payment month.
+ * Used for SPA and PT. Prefix so UI / demotion can match without parsing the date.
  */
-export const PAYROLL_SPA_PAID_LATER_HINT_PREFIX =
+export const PAYROLL_PAID_LATER_HINT_PREFIX =
   'Оплачено позже, в расчёте месяца оплаты';
+
+/** @deprecated alias — use {@link PAYROLL_PAID_LATER_HINT_PREFIX} */
+export const PAYROLL_SPA_PAID_LATER_HINT_PREFIX =
+  PAYROLL_PAID_LATER_HINT_PREFIX;
+
+/**
+ * Trusted earn line for a visit whose club month is before the report period
+ * (payment-month late-pay unit). Hidden from the main PT/SPA list; shown in
+ * «Оплачено за прошлый период».
+ */
+export function isPriorPeriodLatePayUnit(
+  u: WorkUnit,
+  periodFromIso: string,
+): boolean {
+  if (!u.payrollTrusted) return false;
+  const id = String(u.id ?? '');
+  if (id.startsWith('spalate:') || id.startsWith('ptlate:')) return true;
+  if (!u.saleOccurredAt) return false;
+  const visitMonth = u.saleOccurredAt.slice(0, 10).slice(0, 7);
+  const periodMonth = periodFromIso.slice(0, 7);
+  return Boolean(visitMonth && periodMonth && visitMonth < periodMonth);
+}
 
 /** Same-visit window: FitGO booking vs 1C Onex often differ by a few minutes. */
 export const SPA_VISIT_COVER_WINDOW_MS = 90 * 60 * 1000;

@@ -136,12 +136,19 @@ export interface ClubRevenueEmployeeOption {
   employeeName: string;
 }
 
+export interface ClubRevenuePerformerOption {
+  performerExternalId: string;
+  performerName: string;
+}
+
 export interface ClubRevenueReportResponse {
   from: string;
   to: string;
   summary: ClubRevenueSummary;
   lines: ClubRevenueLineDto[];
   employees: ClubRevenueEmployeeOption[];
+  /** Исполнители (тренеры) в строках периода — до фильтра сотрудника. */
+  performers?: ClubRevenuePerformerOption[];
   manualEntries: ClubRevenueManualEntryDto[];
   currency: string;
   hint?: string;

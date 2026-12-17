@@ -40,8 +40,18 @@ export interface WorkUnit {
   /**
    * When the visit is a pack/абонемент write-off, ISO timestamp of the
    * matching pack sale (for «Продажа» deep-link date filter).
+   * For late-pay units: calendar timestamp of the original visit (not cash day).
    */
   saleOccurredAt?: string;
+  /**
+   * Trusted earn for a visit paid in a later month (payment-month report).
+   * UI shows these under «Оплачено за прошлый период», not in the main list.
+   */
+  latePayPriorPeriod?: boolean;
+  /** Club day YYYY-MM-DD of the visit when {@link latePayPriorPeriod}. */
+  visitDay?: string;
+  /** Club day YYYY-MM-DD of the settling payment when {@link latePayPriorPeriod}. */
+  paidDay?: string;
   /** Gift PT: counts toward volume tiers, not paid. */
   isComplimentary?: boolean;
   trustBand: TrustBand;
@@ -237,6 +247,13 @@ export interface PayrollPeriodSummary {
   anomalyHints: string[];
   /** Confirmed payouts overlapping [from, to] (аванс / расчёт). */
   paidPayouts?: PayrollPaidPayoutsSummary;
+  /**
+   * Prior 15th underpay carried into this period (not inside totalMinor).
+   * Admin report shows «Перенос» beside the header; not double-added to totals.
+   */
+  carryInMinor?: number;
+  /** Named late-pay / SPA lines inside {@link carryInMinor}. */
+  carryInLines?: PayrollCarryLine[];
   /** ADMIN/MANAGER attributed sales bases (when sales % applies). */
   sales?: StaffSalesBreakdown;
   /** ADMIN/MANAGER: how motivationMinor splits across categories. */
@@ -305,6 +322,13 @@ export interface PayrollSelfOverview {
    * Used in «остаток ≈ начислено − выплачено + перенос».
    */
   carryInMinor: number;
+  /** Unpaid late-pay lines in the staff balance (client + service). */
+  carryInLines?: PayrollCarryLine[];
+  /**
+   * Trusted late-pay units earned in this period (visit in a prior month).
+   * UI: «Оплачено за прошлый период» — already inside summary.totalMinor.
+   */
+  latePayLines?: PayrollCarryLine[];
   /** Work units that are not payrollTrusted (need confirmation). */
   unconfirmedCount: number;
   /** PT/SPA sessions with payment DEBT in the period. */
@@ -340,6 +364,10 @@ export interface PayrollPayoutDto {
   actualCashMinor: number;
   carryInMinor: number;
   carryOutMinor: number;
+  /** Unpaid late-pay lines entering this settlement (JSON on PayrollPayout). */
+  carryInLines?: PayrollCarryLine[];
+  /** Uncovered late-pay lines after this settlement. */
+  carryOutLines?: PayrollCarryLine[];
   currency: string;
   status: PayrollPayoutStatus;
   paidAt?: string;
@@ -382,6 +410,21 @@ export interface PayrollCarryChainLink {
 }
 
 /**
+ * One unpaid late-pay (or prior carry) line on the 15th settlement sheet.
+ * Survives across months until card+cash covers it.
+ */
+export interface PayrollCarryLine {
+  /** Stable id (sale UUID / ptlate:… / spalate:…). */
+  id: string;
+  kind: 'PT' | 'SPA';
+  visitDay: string;
+  paidDay: string;
+  clientName?: string;
+  serviceName: string;
+  earnMinor: number;
+}
+
+/**
  * Drill-down for «перенос» on the payout sheet.
  * Built from PAID MONTH_SETTLEMENT rows only (no new table).
  */
@@ -397,6 +440,13 @@ export interface PayrollCarryBreakdown {
   snapshotMismatch: boolean;
   /** Up to 6 prior PAID settlements, newest first. */
   chain: PayrollCarryChainLink[];
+  /** Unpaid late-pay / prior carry lines entering this wave (client + service). */
+  carryInLines?: PayrollCarryLine[];
+  /**
+   * Remainder after card+cash: uncovered late-pay lines (+ orphan amount in
+   * carryOutMinor − sum(lines) when pennies have no client).
+   */
+  carryOutLines?: PayrollCarryLine[];
 }
 
 export interface PayrollPayoutPreview {
@@ -431,6 +481,13 @@ export interface PayrollPayoutPreview {
   carryHint?: string;
   /** Drill-down for carryIn (settlement only). */
   carryBreakdown?: PayrollCarryBreakdown;
+  /**
+   * Late-pay lines earned in this payment month (from summary), before cover.
+   * Not duplicated in «Итого» of the next month — only via carry when unpaid.
+   */
+  latePayLines?: PayrollCarryLine[];
+  /** Prior uncovered lines entering this wave. */
+  carryInLines?: PayrollCarryLine[];
   /** totalMinor + carryIn (carry only on 15th) — к выплате. */
   payableMinor: number;
   /**

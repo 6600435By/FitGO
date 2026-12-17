@@ -8,19 +8,50 @@ import {
   attentionFromUnits,
   classifyWorkUnit,
   filterUnitsByKind,
+  isLatePayPriorPeriodUnit,
   money,
   sumEarn,
   type AttentionKind,
   type ReportTabId,
 } from '@/components/payroll/employee-report/work-unit-status';
+import { LatePayLinesBlock } from '@/components/payroll/late-pay-lines-block';
 import type {
   PayrollAdjustmentDto,
+  PayrollCarryLine,
   PayrollPeriodSummary,
   WorkUnit,
 } from '@fitgo/shared-types';
 import Link from 'next/link';
 import { useMemo } from 'react';
 import { formatDateTime } from '@/lib/utils';
+
+function latePayLinesFromUnits(units: WorkUnit[]): PayrollCarryLine[] {
+  const lines: PayrollCarryLine[] = [];
+  for (const u of units) {
+    if (!isLatePayPriorPeriodUnit(u) || !u.payrollTrusted) continue;
+    const earn = Math.round(u.earnMinor ?? 0);
+    if (earn <= 0) continue;
+    const visitDay =
+      u.visitDay ??
+      (u.saleOccurredAt ? u.saleOccurredAt.slice(0, 10) : '') ??
+      '';
+    const paidDay =
+      u.paidDay ?? (u.occurredAt ? u.occurredAt.slice(0, 10) : visitDay);
+    if (!visitDay) continue;
+    lines.push({
+      id: String(u.id),
+      kind: u.kind === 'SPA' ? 'SPA' : 'PT',
+      visitDay,
+      paidDay,
+      clientName: u.clientName,
+      serviceName: (u.title ?? '')
+        .replace(/\s*·\s*визит\s+\d{4}-\d{2}-\d{2}\s*$/i, '')
+        .trim() || (u.kind === 'SPA' ? 'SPA' : 'ПТ'),
+      earnMinor: earn,
+    });
+  }
+  return lines;
+}
 
 type Props = {
   summary: PayrollPeriodSummary;
@@ -81,6 +112,7 @@ export function ReportTabs({
 }: Props) {
   const units = summary.workUnits;
   const cur = summary.currency;
+  const latePayLines = useMemo(() => latePayLinesFromUnits(units), [units]);
   const reformer = useMemo(
     () => filterUnitsByKind(units, 'REFORMER'),
     [units],
@@ -185,6 +217,14 @@ export function ReportTabs({
 
   return (
     <div className="space-y-3">
+      {latePayLines.length > 0 ? (
+        <LatePayLinesBlock
+          title="Оплачено за прошлый период"
+          lines={latePayLines}
+          currency={cur}
+          hint={`${latePayLines.length} поз. входят в мотивацию и ступень % этого месяца`}
+        />
+      ) : null}
       <div className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1">
         {visible.map((t) => (
           <button

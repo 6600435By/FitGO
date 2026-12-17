@@ -29,6 +29,7 @@ const SALES_URL_KEYS = [
   'from',
   'to',
   'employee',
+  'performer',
   'segment',
   'debtor',
   'q',
@@ -45,6 +46,7 @@ type SalesViewMem = {
   operationType: string;
   paymentMethod: string;
   employeeExternalId: string;
+  performerExternalId: string;
   segment: string;
   debtor: string;
   q: string;
@@ -96,13 +98,11 @@ const CLUB_TZ = 'Europe/Minsk';
 
 function fmtDate(iso: string | null): string {
   if (!iso) return '—';
-  return new Date(iso).toLocaleString('ru-RU', {
+  return new Date(iso).toLocaleDateString('ru-RU', {
     timeZone: CLUB_TZ,
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
   });
 }
 
@@ -427,6 +427,7 @@ export function ClubRevenuePanel() {
       operationType: 'all',
       paymentMethod: 'all',
       employeeExternalId: '',
+      performerExternalId: '',
       segment: '',
       debtor: '',
       q: '',
@@ -450,6 +451,7 @@ export function ClubRevenuePanel() {
           operationType: s.get('op') || 'all',
           paymentMethod: s.get('payment') || 'all',
           employeeExternalId: s.get('employee') || '',
+          performerExternalId: s.get('performer') || '',
           segment: s.get('segment') || '',
           debtor: s.get('debtor') || '',
           q,
@@ -475,6 +477,9 @@ export function ClubRevenuePanel() {
   const [employeeExternalId, setEmployeeExternalId] = useState(
     boot.employeeExternalId || '',
   );
+  const [performerExternalId, setPerformerExternalId] = useState(
+    boot.performerExternalId || '',
+  );
   const [segment, setSegment] = useState(boot.segment || '');
   const [debtor, setDebtor] = useState(boot.debtor || '');
   const [qInput, setQInput] = useState(boot.q || '');
@@ -494,6 +499,7 @@ export function ClubRevenuePanel() {
       operationType,
       paymentMethod,
       employeeExternalId,
+      performerExternalId,
       segment,
       debtor,
       q,
@@ -509,6 +515,7 @@ export function ClubRevenuePanel() {
     const nextFrom = source.get('from');
     const nextTo = source.get('to');
     const nextEmp = source.get('employee') || '';
+    const nextPerf = source.get('performer') || '';
     const nextSeg = source.get('segment') || '';
     const nextDebtor = source.get('debtor') || '';
     const nextQ = source.get('product') || source.get('q') || '';
@@ -533,6 +540,7 @@ export function ClubRevenuePanel() {
       setTo((prev) => (nextTo !== prev ? nextTo : prev));
     }
     setEmployeeExternalId((prev) => (nextEmp !== prev ? nextEmp : prev));
+    setPerformerExternalId((prev) => (nextPerf !== prev ? nextPerf : prev));
     setSegment((prev) => (nextSeg !== prev ? nextSeg : prev));
     setDebtor((prev) => (nextDebtor !== prev ? nextDebtor : prev));
     setQ((prev) => (nextQ !== prev ? nextQ : prev));
@@ -593,11 +601,13 @@ export function ClubRevenuePanel() {
       const liveTo = live.get('to');
       const liveQ = (live.get('product') || live.get('q') || '').trim();
       const liveEmp = live.get('employee') || '';
+      const livePerf = live.get('performer') || '';
       const drifted =
         (isIsoDay(liveFrom) && liveFrom !== from) ||
         (isIsoDay(liveTo) && liveTo !== to) ||
         liveQ !== q.trim() ||
-        liveEmp !== (employeeExternalId || '');
+        liveEmp !== (employeeExternalId || '') ||
+        livePerf !== (performerExternalId || '');
       // Deep-link still ahead of state — do not overwrite the address bar.
       if (drifted) return;
     }
@@ -608,6 +618,7 @@ export function ClubRevenuePanel() {
     if (paymentMethod && paymentMethod !== 'all')
       next.set('payment', paymentMethod);
     if (employeeExternalId) next.set('employee', employeeExternalId);
+    if (performerExternalId) next.set('performer', performerExternalId);
     if (segment) next.set('segment', segment);
     if (debtor) next.set('debtor', debtor);
     if (q.trim()) {
@@ -633,6 +644,7 @@ export function ClubRevenuePanel() {
     operationType,
     paymentMethod,
     employeeExternalId,
+    performerExternalId,
     segment,
     debtor,
     q,
@@ -654,6 +666,7 @@ export function ClubRevenuePanel() {
         operationType,
         paymentMethod,
         employeeExternalId: employeeExternalId || undefined,
+        performerExternalId: performerExternalId || undefined,
         q: q.trim() || undefined,
         productId: productId.trim() || undefined,
         productExact: productExact || undefined,
@@ -672,6 +685,7 @@ export function ClubRevenuePanel() {
     operationType,
     paymentMethod,
     employeeExternalId,
+    performerExternalId,
     q,
     productId,
     productExact,
@@ -794,6 +808,7 @@ export function ClubRevenuePanel() {
         operationType,
         paymentMethod,
         employeeExternalId: employeeExternalId || undefined,
+        performerExternalId: performerExternalId || undefined,
         q: q.trim() || undefined,
         productId: productId.trim() || undefined,
         productExact: productExact || undefined,
@@ -833,7 +848,7 @@ export function ClubRevenuePanel() {
         </button>
       </div>
 
-      <div className="card grid grid-cols-1 items-end gap-3 sm:grid-cols-[auto_minmax(11rem,1fr)_minmax(11rem,1fr)]">
+      <div className="card grid grid-cols-1 items-end gap-3 sm:grid-cols-[auto_minmax(10rem,1fr)_minmax(10rem,1fr)_minmax(11rem,1fr)]">
         <div className="flex items-end gap-2">
           <DateField
             label="С"
@@ -863,6 +878,24 @@ export function ClubRevenuePanel() {
             {(data?.employees ?? []).map((e) => (
               <option key={e.employeeExternalId} value={e.employeeExternalId}>
                 {e.employeeName}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="min-w-0 text-sm">
+          <span className="mb-1 block h-4 text-slate-400">Исполнитель</span>
+          <select
+            className="input"
+            value={performerExternalId}
+            onChange={(e) => setPerformerExternalId(e.target.value)}
+          >
+            <option value="">Все</option>
+            {(data?.performers ?? []).map((e) => (
+              <option
+                key={e.performerExternalId}
+                value={e.performerExternalId}
+              >
+                {e.performerName}
               </option>
             ))}
           </select>
@@ -964,11 +997,13 @@ export function ClubRevenuePanel() {
           <AdminStickyTable>
               <thead className="bg-slate-900/80 text-xs font-medium text-slate-400">
                 <tr>
-                  <th className="px-3 py-2">Дата</th>
+                  <th className="px-3 py-2">Дата продажи</th>
+                  <th className="px-3 py-2">Дата оплаты</th>
                   <th className="px-3 py-2">Клиент</th>
                   <th className="px-3 py-2">Операция</th>
                   <th className="px-3 py-2">Товар</th>
                   <th className="px-3 py-2">Сотрудник</th>
+                  <th className="px-3 py-2">Исполнитель</th>
                   <th className="px-3 py-2">Оплата</th>
                   <th className="px-3 py-2 text-right">Сумма</th>
                 </tr>
@@ -976,7 +1011,7 @@ export function ClubRevenuePanel() {
               <tbody>
                 {data.lines.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
+                    <td colSpan={9} className="px-3 py-6 text-center text-slate-500">
                       Нет строк за период
                     </td>
                   </tr>
@@ -991,6 +1026,9 @@ export function ClubRevenuePanel() {
                       >
                         <td className="whitespace-nowrap px-3 py-2 text-slate-400">
                           {fmtDate(line.occurredAt)}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-slate-400">
+                          {fmtDate(line.paidAt)}
                         </td>
                         <td className="px-3 py-2">{line.clientName ?? '—'}</td>
                         <td className="px-3 py-2">
@@ -1019,6 +1057,9 @@ export function ClubRevenuePanel() {
                           ) : (
                             employeeLabel(line.employeeName, line.employeeExternalId)
                           )}
+                        </td>
+                        <td className="px-3 py-2 text-slate-400">
+                          {line.performerName?.trim() || '—'}
                         </td>
                         <td className="px-3 py-2 text-slate-400">
                           {paymentLabel(line.paymentMethod)}

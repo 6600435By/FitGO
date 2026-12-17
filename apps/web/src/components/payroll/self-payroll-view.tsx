@@ -17,8 +17,10 @@ import {
 } from '@/components/booking-control/booking-control-panel';
 import {
   filterUnitsByKind,
+  isLatePayPriorPeriodUnit,
   isReformerWorkUnit,
 } from '@/components/payroll/employee-report/work-unit-status';
+import { LatePayLinesBlock } from '@/components/payroll/late-pay-lines-block';
 import { MotivationBreakdownList } from '@/components/payroll/motivation-breakdown-list';
 import { TrustBandDot } from '@/components/payroll/trust-band-dot';
 import { RefetchOverlay } from '@/components/ui/refetch-overlay';
@@ -377,6 +379,7 @@ export function SelfPayrollView({ role, formaSkin = false }: Props) {
     () =>
       (summary?.workUnits ?? []).filter((u) => {
         if (!u.payrollTrusted) return false;
+        if (isLatePayPriorPeriodUnit(u)) return false;
         return u.kind === 'GROUP' || u.kind === 'PT';
       }),
     [summary?.workUnits],
@@ -824,6 +827,26 @@ export function SelfPayrollView({ role, formaSkin = false }: Props) {
                 ) : null}
               </ul>
             )}
+            {data?.latePayLines && data.latePayLines.length > 0 ? (
+              <LatePayLinesBlock
+                title="Оплачено за прошлый период"
+                lines={data.latePayLines}
+                currency={currency}
+                hint="Входят в начисление этого месяца"
+                compact
+              />
+            ) : null}
+            {data?.carryInLines &&
+            data.carryInLines.length > 0 &&
+            carryInMinor !== 0 ? (
+              <LatePayLinesBlock
+                title="Перенос — расшифровка"
+                lines={data.carryInLines}
+                currency={currency}
+                hint="Не выдано в прошлых расчётах 15-го"
+                compact
+              />
+            ) : null}
             {hasMotivationBreakdown && summary.motivationBreakdown ? (
               <div className="border-t border-slate-800 pt-2">
                 <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-slate-500">

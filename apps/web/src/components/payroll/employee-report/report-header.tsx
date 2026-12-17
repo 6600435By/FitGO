@@ -5,6 +5,7 @@ import type {
   StaffPaySummary,
 } from '@fitgo/shared-types';
 import { useState } from 'react';
+import { LatePayLinesBlock } from '@/components/payroll/late-pay-lines-block';
 import { money } from '@/components/payroll/employee-report/work-unit-status';
 
 export const TRACK_HINT: Record<string, string> = {
@@ -43,7 +44,10 @@ export function ReportHeader({
   const [ratesOpen, setRatesOpen] = useState(false);
   const paid = summary.paidPayouts;
   const totalPaid = paid?.totalPaidMinor ?? 0;
+  // Admin header: начислено − выплачено only (carry is a separate block).
   const remaining = Math.max(0, summary.totalMinor - totalPaid);
+  const carryInMinor = summary.carryInMinor ?? 0;
+  const carryInLines = summary.carryInLines ?? [];
   const advance = paid?.advanceMinor ?? 0;
   const periodStale =
     summary.from !== filterFrom || summary.to !== filterTo;
@@ -116,6 +120,25 @@ export function ReportHeader({
           выплат (карта+касса). Измените «Карта» / «Из кассы» в листе выплат
           выше (строки «Выплачено» тоже редактируются) и сохраните.
         </p>
+      ) : null}
+
+      {carryInMinor !== 0 ? (
+        <div className="space-y-1.5 rounded-lg border border-slate-800 bg-slate-900/40 px-2.5 py-2">
+          <p className="text-[11px] text-slate-400">
+            Перенос (отдельно от «Итого начислено»):{' '}
+            <span className="tabular-nums text-slate-200">
+              {money(carryInMinor, summary.currency)}
+            </span>
+          </p>
+          {carryInLines.length > 0 ? (
+            <LatePayLinesBlock
+              title="Строки переноса"
+              lines={carryInLines}
+              currency={summary.currency}
+              compact
+            />
+          ) : null}
+        </div>
       ) : null}
 
       {canEdit && !summary.canLock && !summary.locked ? (

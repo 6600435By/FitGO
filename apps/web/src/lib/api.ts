@@ -5636,6 +5636,7 @@ export const api = {
       operationType?: string;
       paymentMethod?: string;
       employeeExternalId?: string;
+      performerExternalId?: string;
       q?: string;
       productId?: string;
       productExact?: boolean;
@@ -5650,6 +5651,8 @@ export const api = {
       q.set('paymentMethod', params.paymentMethod);
     if (params.employeeExternalId)
       q.set('employeeExternalId', params.employeeExternalId);
+    if (params.performerExternalId)
+      q.set('performerExternalId', params.performerExternalId);
     if (params.q) q.set('q', params.q);
     if (params.productId) q.set('productId', params.productId);
     if (params.productExact) q.set('productExact', '1');
@@ -5681,6 +5684,7 @@ export const api = {
       operationType?: string;
       paymentMethod?: string;
       employeeExternalId?: string;
+      performerExternalId?: string;
       q?: string;
       productId?: string;
       productExact?: boolean;
@@ -5695,6 +5699,8 @@ export const api = {
       q.set('paymentMethod', params.paymentMethod);
     if (params.employeeExternalId)
       q.set('employeeExternalId', params.employeeExternalId);
+    if (params.performerExternalId)
+      q.set('performerExternalId', params.performerExternalId);
     if (params.q) q.set('q', params.q);
     if (params.productId) q.set('productId', params.productId);
     if (params.productExact) q.set('productExact', '1');

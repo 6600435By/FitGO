@@ -213,6 +213,8 @@ export class ClubRevenueService {
       operationType?: string;
       paymentMethod?: string;
       employeeExternalId?: string;
+      /** 1C Исполнитель (тренер), not sale author. */
+      performerExternalId?: string;
       q?: string;
       /** Exact 1C nomenclature UUID (from Нестыковки deep-link). */
       productExternalId?: string;
@@ -561,6 +563,12 @@ export class ClubRevenueService {
     } else if (empFilter) {
       lineRows = lineRows.filter((r) => r.employeeExternalId === empFilter);
     }
+    const perfFilter = params.performerExternalId?.trim() || '';
+    if (perfFilter) {
+      lineRows = lineRows.filter(
+        (r) => (r.performerExternalId ?? '').trim() === perfFilter,
+      );
+    }
 
     if (payPart === 'cash') {
       lineRows = lineRows.filter((r) => r.cash > 0);
@@ -657,11 +665,18 @@ export class ClubRevenueService {
     });
 
     const employeeMap = new Map<string, string>();
+    const performerMap = new Map<string, string>();
     for (const r of [...normalizedLines, ...enrichedLineDebt]) {
       const id = r.employeeExternalId?.trim();
-      if (!id) continue;
-      const name = r.employeeName?.trim() || id;
-      if (!employeeMap.has(id)) employeeMap.set(id, name);
+      if (id) {
+        const name = r.employeeName?.trim() || id;
+        if (!employeeMap.has(id)) employeeMap.set(id, name);
+      }
+      const pid = r.performerExternalId?.trim();
+      if (pid) {
+        const pname = r.performerName?.trim() || pid;
+        if (!performerMap.has(pid)) performerMap.set(pid, pname);
+      }
     }
     for (const s of saleStaff) {
       const id = s.employeeExternalId?.trim();
@@ -684,6 +699,12 @@ export class ClubRevenueService {
         employeeName: SYSTEM_EMPLOYEE_NAME,
       });
     }
+    const performerOpts = [...performerMap.entries()]
+      .map(([performerExternalId, performerName]) => ({
+        performerExternalId,
+        performerName,
+      }))
+      .sort((a, b) => a.performerName.localeCompare(b.performerName, 'ru'));
 
     let hint =
       lines.length === 0
@@ -704,6 +725,7 @@ export class ClubRevenueService {
       summary,
       lines,
       employees: employeeOpts,
+      performers: performerOpts,
       // Корпо/прочие не относятся к товарным сегментам — скрываем при фильтре.
       manualEntries: segmentActive ? [] : manualDtos,
       currency: club?.currency ?? 'BYN',
@@ -1215,6 +1237,7 @@ export class ClubRevenueService {
       operationType?: string;
       paymentMethod?: string;
       employeeExternalId?: string;
+      performerExternalId?: string;
       q?: string;
       productExternalId?: string;
       productExact?: boolean;
@@ -1259,15 +1282,13 @@ export class ClubRevenueService {
       if (line.paidAmountMinor) return line.paidAmountMinor;
       return line.amountMinor;
     };
-    const fmtWhen = (iso: string | null) => {
+    const fmtDay = (iso: string | null) => {
       if (!iso) return '';
-      return new Date(iso).toLocaleString('ru-RU', {
+      return new Date(iso).toLocaleDateString('ru-RU', {
         timeZone: 'Europe/Minsk',
         day: '2-digit',
         month: '2-digit',
         year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
       });
     };
 
@@ -1282,11 +1303,13 @@ export class ClubRevenueService {
     ]);
     ws.addRow([]);
     const headers = [
-      'Дата',
+      'Дата продажи',
+      'Дата оплаты',
       'Клиент',
       'Операция',
       'Товар',
       'Сотрудник',
+      'Исполнитель',
       'Оплата',
       'Сумма',
       'Нал',
@@ -1308,11 +1331,13 @@ export class ClubRevenueService {
           ? SYSTEM_EMPLOYEE_NAME
           : line.employeeName?.trim() || SYSTEM_EMPLOYEE_NAME;
       ws.addRow([
-        fmtWhen(line.paidAt || line.occurredAt),
+        fmtDay(line.occurredAt),
+        fmtDay(line.paidAt),
         line.clientName ?? '',
         line.statusLabel,
         line.productName ?? '',
         emp,
+        line.performerName?.trim() || '',
         paymentRu(line.paymentMethod),
         money(lineAmount(line)),
         money(line.split.cashMinor),
@@ -1322,11 +1347,11 @@ export class ClubRevenueService {
       ]);
     }
 
-    ws.getColumn(7).numFmt = '#,##0.00';
-    ws.getColumn(8).numFmt = '#,##0.00';
     ws.getColumn(9).numFmt = '#,##0.00';
     ws.getColumn(10).numFmt = '#,##0.00';
     ws.getColumn(11).numFmt = '#,##0.00';
+    ws.getColumn(12).numFmt = '#,##0.00';
+    ws.getColumn(13).numFmt = '#,##0.00';
 
     const buf = await wb.xlsx.writeBuffer();
     return Buffer.from(buf);

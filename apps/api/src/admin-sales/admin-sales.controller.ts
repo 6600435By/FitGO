@@ -104,6 +104,7 @@ export class SuperAdminSalesController {
     @Query('operationType') operationType?: string,
     @Query('paymentMethod') paymentMethod?: string,
     @Query('employeeExternalId') employeeExternalId?: string,
+    @Query('performerExternalId') performerExternalId?: string,
     @Query('q') q?: string,
     @Query('productId') productId?: string,
     @Query('productExact') productExact?: string,
@@ -117,6 +118,7 @@ export class SuperAdminSalesController {
       operationType,
       paymentMethod,
       employeeExternalId,
+      performerExternalId,
       q,
       productExternalId: productId,
       productExact:
@@ -136,6 +138,7 @@ export class SuperAdminSalesController {
     @Query('operationType') operationType?: string,
     @Query('paymentMethod') paymentMethod?: string,
     @Query('employeeExternalId') employeeExternalId?: string,
+    @Query('performerExternalId') performerExternalId?: string,
     @Query('q') q?: string,
     @Query('productId') productId?: string,
     @Query('productExact') productExact?: string,
@@ -151,6 +154,7 @@ export class SuperAdminSalesController {
       operationType,
       paymentMethod,
       employeeExternalId,
+      performerExternalId,
       q,
       productExternalId: productId,
       productExact:

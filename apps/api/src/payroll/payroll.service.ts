@@ -124,6 +124,7 @@ import {
   fetchStaffSalesFromAnalytics,
 } from './payroll-sales.helper';
 import {
+  isLikelyTrainingProductName,
   isReformerPersonalNomenclature,
   loadPayrollSegmentSets,
 } from '../admin-sales/admin-sales-segments';
@@ -174,11 +175,22 @@ import {
 import {
   PAYROLL_DEBT_HINT,
   PAYROLL_EXCLUDED_HINT,
+  PAYROLL_PAID_LATER_HINT_PREFIX,
   PAYROLL_SPA_PAID_LATER_HINT_PREFIX,
   dedupeSpaPayrollUnits,
   payrollClientNamesMatch,
   spaUnitCoversVisit,
 } from './spa-payroll-debt';
+import {
+  carryLinesFromLatePayUnits,
+  coverLatePayWithPayment,
+  latePayEarnSumMinor,
+  latePayServiceTitle,
+  mergeCarryLines,
+  ordinaryPayableForCover,
+  parseCarryLines,
+  settlePaidCarryOutMinor,
+} from './late-pay-carry';
 
 function asPayProfile(raw: unknown): StaffPayProfile | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
@@ -2141,6 +2153,20 @@ export class PayrollService {
       }
     }
 
+    // ── PT late debt pay: earn in payment month (control keeps sale day) ──
+    if (needsPtSales && performer) {
+      await this.applyPtLateDebtPayToUnits({
+        clubId,
+        performerId,
+        fromD,
+        toD,
+        units,
+        performerCodes,
+        performerName,
+        remarkKeys,
+      });
+    }
+
     // ── GROUP from journal + Onex fallback (dedupe) ─────────────────────────
     await this.groupSessions.promoteAutoReady(clubId, fromD, toD);
 
@@ -2691,7 +2717,7 @@ export class PayrollService {
       pushWorkUnitTrust(
         u,
         'AMBER',
-        `${PAYROLL_SPA_PAID_LATER_HINT_PREFIX}: ${clubDayIso(paidAt)}`,
+        `${PAYROLL_PAID_LATER_HINT_PREFIX}: ${clubDayIso(paidAt)}`,
       );
     }
 
@@ -2873,6 +2899,9 @@ export class PayrollService {
           trustBand: 'GREEN',
           trustResolution: 'NONE',
           payrollTrusted: true,
+          latePayPriorPeriod: true,
+          visitDay,
+          paidDay,
           clientName,
           serviceId: b.serviceId,
           serviceExternalId: b.service.externalId ?? undefined,
@@ -2947,6 +2976,9 @@ export class PayrollService {
         trustBand: 'GREEN',
         trustResolution: 'NONE',
         payrollTrusted: true,
+        latePayPriorPeriod: true,
+        visitDay,
+        paidDay,
         clientName: sale.clientName ?? undefined,
         serviceExternalId: sale.productExternalId ?? undefined,
         sessionKey: saleSessionKey('SPA', unitId),
@@ -2962,6 +2994,474 @@ export class PayrollService {
     }
 
     await pushLateBookingUnit(emitDocIds);
+  }
+
+  /**
+   * PT debt settled after the visit month: demote visit-month earn and emit
+   * one trusted unit in the payment month. Control keeps sale-day via
+   * resolvePtCashOccurredAt — this path is payroll-only (ptlate:…).
+   */
+  private async applyPtLateDebtPayToUnits(input: {
+    clubId: string;
+    performerId: string;
+    fromD: Date;
+    toD: Date;
+    units: WorkUnit[];
+    performerCodes: string[];
+    performerName: string;
+    remarkKeys: string[];
+  }): Promise<void> {
+    const {
+      clubId,
+      performerId,
+      fromD,
+      toD,
+      units,
+      performerCodes,
+      performerName,
+      remarkKeys,
+    } = input;
+
+    const isRetailPtProduct = (product: string) => {
+      const looksPt =
+        isLikelyTrainingProductName(product) ||
+        /тренер|персональн|\bпт\b|занятие с/i.test(product);
+      if (!looksPt) return false;
+      if (isMultiVisitPackSale(product)) return false;
+      if (isSpaLikeSessionTitle(product)) return false;
+      if (isPaidVisitGroupSession({ title: product })) return false;
+      return true;
+    };
+
+    const paidAtNoonIso = (paidAt: Date) =>
+      dateOnly(clubDayIso(paidAt)).toISOString();
+
+    const lastName = performerName.trim().split(/\s+/)[0] ?? '';
+    const performerRevenueOr: Array<Record<string, unknown>> = [];
+    if (performerCodes.length > 0) {
+      performerRevenueOr.push({ performerExternalId: { in: performerCodes } });
+      performerRevenueOr.push({ employeeExternalId: { in: performerCodes } });
+    }
+    if (lastName) {
+      performerRevenueOr.push({
+        performerName: { contains: lastName, mode: 'insensitive' },
+      });
+      performerRevenueOr.push({
+        employeeName: { contains: lastName, mode: 'insensitive' },
+      });
+    }
+    const performerScope =
+      performerRevenueOr.length > 0 ? { OR: performerRevenueOr } : {};
+
+    const rememberPaidAt = (
+      map: Map<string, Date>,
+      paidAt: Date,
+      ...ids: Array<string | null | undefined>
+    ) => {
+      for (const id of ids) {
+        const t = id?.trim().toLowerCase();
+        if (!t) continue;
+        const prev = map.get(t);
+        if (!prev || paidAt > prev) map.set(t, paidAt);
+      }
+    };
+
+    const exactPaidAt = (
+      map: Map<string, Date>,
+      ...ids: Array<string | null | undefined>
+    ): Date | undefined => {
+      for (const id of ids) {
+        const t = id?.trim().toLowerCase();
+        if (t && map.has(t)) return map.get(t);
+      }
+      return undefined;
+    };
+
+    // ── Demote visit-month earn when settled after this period ─────────────
+    const afterPayRows = await this.prisma.clubRevenueEntry.findMany({
+      where: {
+        clubId,
+        isActive: true,
+        paidAt: { gt: toD },
+        ...performerScope,
+      },
+    });
+    const paidAtAfterByBasis = new Map<string, Date>();
+    const paidAmtAfterByBasis = new Map<string, number>();
+    for (const r of afterPayRows) {
+      if (!r.paidAt || r.paidAt.getTime() <= toD.getTime()) continue;
+      if (!clubRevenueHasPaidMoney(r)) continue;
+      const product = r.productName ?? '';
+      const isPt =
+        (r.saleType ?? '').toLowerCase() === 'training' ||
+        isLikelyTrainingProductName(product);
+      if (!isPt || !isRetailPtProduct(product)) continue;
+      const basis = preferredSaleBasisId({
+        externalId: r.externalId,
+        documentId: r.documentId,
+      });
+      rememberPaidAt(
+        paidAtAfterByBasis,
+        r.paidAt,
+        basis,
+        r.documentId,
+        r.externalId,
+      );
+      const payAmt =
+        Number(r.paidAmount) ||
+        Number(r.personalAccount) ||
+        (Number(r.cash) || 0) +
+          (Number(r.card) || 0) +
+          (Number(r.cashless) || 0) ||
+        0;
+      if (basis && /^[0-9a-f-]{36}$/i.test(basis)) {
+        const b = basis.toLowerCase();
+        paidAmtAfterByBasis.set(
+          b,
+          Math.round(((paidAmtAfterByBasis.get(b) ?? 0) + payAmt) * 100) / 100,
+        );
+      }
+    }
+
+    for (const u of units) {
+      if (u.kind !== 'PT' || !u.payrollTrusted) continue;
+      if (u.isComplimentary) continue;
+      if (String(u.id).startsWith('ptlate:')) continue;
+      const saleExt = u.saleExternalId?.trim();
+      const aliases = [
+        saleExt,
+        saleExt?.split(/[:#]/)[0],
+        saleDocumentIdFromPtExternalId(saleExt),
+      ];
+      const paidAt = exactPaidAt(paidAtAfterByBasis, ...aliases);
+      if (!paidAt) continue;
+      // Full cover when we know both sides.
+      const uuid = aliases
+        .map((a) => a?.trim().toLowerCase())
+        .find((a) => a && paidAmtAfterByBasis.has(a));
+      if (uuid) {
+        const covered = paidAmtAfterByBasis.get(uuid) ?? 0;
+        const due = (u.priceMinor ?? 0) / 100;
+        if (due > 0.01 && covered + 0.01 < due) continue;
+      }
+      u.payrollTrusted = false;
+      u.earnMinor = undefined;
+      u.ratePercent = undefined;
+      pushWorkUnitTrust(
+        u,
+        'AMBER',
+        `${PAYROLL_PAID_LATER_HINT_PREFIX}: ${clubDayIso(paidAt)}`,
+      );
+    }
+
+    // ── Emit earn in payment month for older fully settled PT debt ────────
+    const lateRowsRaw = await this.prisma.clubRevenueEntry.findMany({
+      where: {
+        clubId,
+        isActive: true,
+        AND: [
+          {
+            OR: [
+              { paidAt: { gte: fromD, lte: toD } },
+              {
+                operationType: 'debt_writeoff',
+                occurredAt: { gte: fromD, lte: toD },
+              },
+            ],
+          },
+          ...(performerRevenueOr.length > 0
+            ? [{ OR: performerRevenueOr }]
+            : []),
+        ],
+      },
+    });
+    const paidAtByBasis = new Map<string, Date>();
+    const paidAmtByBasis = new Map<string, number>();
+    const payBasisIds: string[] = [];
+    for (const r of lateRowsRaw) {
+      const debtWriteOff =
+        (r.operationType ?? '').toLowerCase() === 'debt_writeoff';
+      const paidAt =
+        r.paidAt ?? (debtWriteOff ? r.occurredAt : null);
+      if (!paidAt || paidAt < fromD || paidAt > toD) continue;
+      if (!debtWriteOff && !clubRevenueHasPaidMoney(r)) continue;
+      const product = r.productName ?? '';
+      const isPt =
+        (r.saleType ?? '').toLowerCase() === 'training' ||
+        isLikelyTrainingProductName(product);
+      if (!isPt || !isRetailPtProduct(product)) continue;
+      // Performer only — cashier (employee without performer) does not create a line.
+      if (
+        !r.performerExternalId?.trim() &&
+        !r.performerName?.trim()
+      ) {
+        continue;
+      }
+      if (
+        !saleMatchesTrainer(
+          {
+            occurredAt: r.occurredAt.toISOString(),
+            amount: 0,
+            employeeCode: r.performerExternalId ?? undefined,
+            employeeName: r.performerName ?? undefined,
+          },
+          performerCodes,
+          performerName,
+        )
+      ) {
+        continue;
+      }
+      const basis = preferredSaleBasisId({
+        externalId: r.externalId,
+        documentId: r.documentId,
+      });
+      rememberPaidAt(
+        paidAtByBasis,
+        paidAt,
+        basis,
+        r.documentId,
+        r.externalId,
+      );
+      const payAmt =
+        Number(r.paidAmount) ||
+        Number(r.personalAccount) ||
+        (Number(r.cash) || 0) +
+          (Number(r.card) || 0) +
+          (Number(r.cashless) || 0) ||
+        0;
+      if (basis) {
+        payBasisIds.push(basis);
+        if (/^[0-9a-f-]{36}$/i.test(basis)) {
+          const b = basis.toLowerCase();
+          paidAmtByBasis.set(
+            b,
+            Math.round(((paidAmtByBasis.get(b) ?? 0) + payAmt) * 100) / 100,
+          );
+        }
+      }
+      if (r.documentId?.trim()) payBasisIds.push(r.documentId.trim());
+      if (r.externalId?.trim()) payBasisIds.push(r.externalId.trim());
+    }
+    const uniquePayIds = [...new Set(payBasisIds.map((x) => x.trim()).filter(Boolean))];
+    if (uniquePayIds.length === 0) return;
+
+    const olderSales = await this.prisma.clubRevenueEntry.findMany({
+      where: {
+        clubId,
+        isActive: true,
+        occurredAt: { lt: fromD },
+        operationType: { in: ['sale', 'unpaid', 'debt_writeoff'] },
+        OR: [
+          { documentId: { in: uniquePayIds } },
+          { externalId: { in: uniquePayIds } },
+        ],
+      },
+    });
+
+    // Also TrainerPtSale rows before period (visit stubs).
+    const olderPtSales = await this.prisma.trainerPtSale.findMany({
+      where: {
+        clubId,
+        isActive: true,
+        occurredAt: { lt: fromD },
+        OR: [
+          { saleDocumentId: { in: uniquePayIds } },
+          { externalId: { in: uniquePayIds } },
+          {
+            saleDocumentId: {
+              in: uniquePayIds
+                .map((id) => id.toLowerCase())
+                .filter((id) => /^[0-9a-f-]{36}$/i.test(id)),
+            },
+          },
+        ],
+      },
+    });
+
+    type LatePtAnchor = {
+      basis: string;
+      visitAt: Date;
+      productName: string;
+      clientName?: string;
+      amountMajor: number;
+      employeeCode?: string;
+      employeeName?: string;
+    };
+    const anchors = new Map<string, LatePtAnchor>();
+
+    for (const sale of olderSales) {
+      const product = sale.productName ?? '';
+      const isPt =
+        (sale.saleType ?? '').toLowerCase() === 'training' ||
+        isLikelyTrainingProductName(product);
+      if (!isPt || !isRetailPtProduct(product)) continue;
+      if (isBeforePayOnPaymentEpoch(sale.occurredAt)) continue;
+      const basis = preferredSaleBasisId({
+        externalId: sale.externalId,
+        documentId: sale.documentId,
+      });
+      if (!basis) continue;
+      const paidAt = exactPaidAt(
+        paidAtByBasis,
+        basis,
+        sale.externalId,
+        sale.documentId,
+      );
+      if (!paidAt || paidAt < fromD || paidAt > toD) continue;
+      const amountMajor =
+        Number(sale.saleAmount) || Number(sale.amount) || 0;
+      const key = basis.toLowerCase();
+      const prev = anchors.get(key);
+      if (!prev || sale.occurredAt < prev.visitAt) {
+        anchors.set(key, {
+          basis: key,
+          visitAt: sale.occurredAt,
+          productName: product || 'ПТ',
+          clientName: sale.clientName ?? undefined,
+          amountMajor: amountMajor > 0 ? amountMajor : prev?.amountMajor ?? 0,
+          // Performer only — never fall back to cashier employee*.
+          employeeCode: sale.performerExternalId ?? undefined,
+          employeeName: sale.performerName ?? undefined,
+        });
+      } else if (amountMajor > prev.amountMajor) {
+        prev.amountMajor = amountMajor;
+      }
+    }
+
+    for (const sale of olderPtSales) {
+      const product = sale.serviceName ?? '';
+      if (product && !isRetailPtProduct(product) && !isLikelyTrainingProductName(product)) {
+        continue;
+      }
+      if (isBeforePayOnPaymentEpoch(sale.occurredAt)) continue;
+      const basis =
+        (sale.saleDocumentId ?? '').trim().toLowerCase() ||
+        saleDocumentIdFromPtExternalId(sale.externalId) ||
+        preferredSaleBasisId({
+          externalId: sale.externalId,
+          documentId: sale.saleDocumentId,
+        });
+      if (!basis) continue;
+      const paidAt = exactPaidAt(
+        paidAtByBasis,
+        basis,
+        sale.externalId,
+        sale.saleDocumentId,
+      );
+      if (!paidAt || paidAt < fromD || paidAt > toD) continue;
+      if (
+        !saleMatchesTrainer(
+          {
+            occurredAt: sale.occurredAt.toISOString(),
+            amount: sale.amount,
+            employeeCode: sale.employeeCode ?? undefined,
+            employeeName: sale.employeeName ?? undefined,
+          },
+          performerCodes,
+          performerName,
+        )
+      ) {
+        continue;
+      }
+      const key = basis.toLowerCase();
+      const amountMajor = Number(sale.amount) || 0;
+      const prev = anchors.get(key);
+      if (!prev || sale.occurredAt < prev.visitAt) {
+        anchors.set(key, {
+          basis: key,
+          visitAt: sale.occurredAt,
+          productName: product || 'ПТ',
+          clientName: sale.clientName ?? undefined,
+          amountMajor: amountMajor > 0 ? amountMajor : prev?.amountMajor ?? 0,
+          employeeCode: sale.employeeCode ?? undefined,
+          employeeName: sale.employeeName ?? undefined,
+        });
+      } else if (amountMajor > prev.amountMajor) {
+        prev.amountMajor = amountMajor;
+      }
+    }
+
+    const seenLate = new Set(
+      units
+        .filter((u) => u.kind === 'PT' && String(u.id).startsWith('ptlate:'))
+        .map((u) => u.saleExternalId?.trim().toLowerCase() || u.id),
+    );
+
+    for (const anchor of anchors.values()) {
+      // Sale UUID required — no key → no earn and no carry.
+      if (!/^[0-9a-f-]{36}$/i.test(anchor.basis)) continue;
+      if (!anchor.employeeCode?.trim() && !anchor.employeeName?.trim()) {
+        continue;
+      }
+      if (
+        !saleMatchesTrainer(
+          {
+            occurredAt: anchor.visitAt.toISOString(),
+            amount: anchor.amountMajor,
+            employeeCode: anchor.employeeCode,
+            employeeName: anchor.employeeName,
+          },
+          performerCodes,
+          performerName,
+        )
+      ) {
+        continue;
+      }
+      const paidAt = exactPaidAt(paidAtByBasis, anchor.basis);
+      if (!paidAt || paidAt < fromD || paidAt > toD) continue;
+      const isPtAllSports = isPtAllSportsSession({
+        title: anchor.productName,
+        serviceName: anchor.productName,
+      });
+      // Full payment only (UUID key).
+      const covered = paidAmtByBasis.get(anchor.basis.toLowerCase()) ?? 0;
+      if (
+        !isPtAllSports &&
+        anchor.amountMajor > 0.01 &&
+        covered + 0.01 < anchor.amountMajor
+      ) {
+        continue;
+      }
+      if (units.some(
+        (u) =>
+          u.kind === 'PT' &&
+          u.payrollTrusted &&
+          (u.saleExternalId?.trim().toLowerCase() === anchor.basis ||
+            String(u.id).startsWith(`ptlate:${anchor.basis}`)),
+      )) {
+        continue;
+      }
+      if (seenLate.has(anchor.basis)) continue;
+      const priceMinor = Math.round(anchor.amountMajor * 100);
+      // All Sports zero-price still pays scheme fix; other zero sales skip.
+      if (priceMinor <= 0 && !isPtAllSports) continue;
+      const visitDay = clubDayIso(anchor.visitAt);
+      const paidDay = clubDayIso(paidAt);
+      const unitId = `ptlate:${anchor.basis}`;
+      units.push({
+        id: unitId,
+        kind: 'PT',
+        performerId,
+        title: `${anchor.productName || 'ПТ'} · визит ${visitDay}`,
+        occurredAt: paidAtNoonIso(paidAt),
+        quantity: 1,
+        priceMinor: Math.max(0, priceMinor),
+        trustBand: 'GREEN',
+        trustResolution: 'NONE',
+        payrollTrusted: true,
+        latePayPriorPeriod: true,
+        visitDay,
+        paidDay,
+        clientName: anchor.clientName,
+        isPtAllSports,
+        sessionKey: saleSessionKey('PT', unitId),
+        saleExternalId: anchor.basis,
+        saleOccurredAt: anchor.visitAt.toISOString(),
+        trustHints: [`Визит ${visitDay}, оплата ${paidDay}`],
+      });
+      remarkKeys.push(saleSessionKey('PT', unitId));
+      seenLate.add(anchor.basis);
+    }
   }
 
   async getPeriodSummary(
@@ -3329,6 +3829,10 @@ export class PayrollService {
       to,
     );
 
+    const priorCarry = opts?.forAdvanceHalf
+      ? null
+      : await this.findPriorSettlement(clubId, performerId, from);
+
     return {
       from,
       to,
@@ -3357,6 +3861,14 @@ export class PayrollService {
       locked: Boolean(locked),
       anomalyHints,
       paidPayouts,
+      ...(priorCarry && priorCarry.carryOutMinor !== 0
+        ? {
+            carryInMinor: priorCarry.carryOutMinor,
+            ...(priorCarry.carryOutLines.length
+              ? { carryInLines: priorCarry.carryOutLines }
+              : {}),
+          }
+        : {}),
       ...(allPaySlices(profile).some(
         (s) => s.track === 'ADMIN' || s.track === 'MANAGER',
       )
@@ -3853,6 +4365,10 @@ export class PayrollService {
     // live balance). Legacy advance carryOut pollution only clears the hint.
     let carryInMinor = 0;
     let carryHint = balance?.hint ?? undefined;
+    let carryInLines: import('@fitgo/shared-types').PayrollCarryLine[] = [];
+    let latePayLines: import('@fitgo/shared-types').PayrollCarryLine[] = [];
+    let carryOutLinesPreview: import('@fitgo/shared-types').PayrollCarryLine[] =
+      [];
     if (kind === 'MONTH_SETTLEMENT') {
       const bal = balance?.balanceMinor ?? 0;
       const firstAdvance = advancePriors[0];
@@ -3880,6 +4396,11 @@ export class PayrollService {
           : null,
         priorSettlementCarryOutMinor: priorCarryOut,
       });
+      carryInLines = priorSettlement?.carryOutLines ?? [];
+      latePayLines = carryLinesFromLatePayUnits(
+        summary.workUnits ?? [],
+        range.from,
+      );
       if (priorSettlement && carryInMinor !== 0) {
         carryHint = `с расчёта ${priorSettlement.periodFrom}–${priorSettlement.periodTo}`;
       } else if (carryInMinor === 0) {
@@ -3891,6 +4412,11 @@ export class PayrollService {
           carryHint
             ? `Перенос остатка ${sign}${(carryInMinor / 100).toFixed(2)} ${carryHint}`
             : `Перенос остатка с прошлой выплаты: ${sign}${(carryInMinor / 100).toFixed(2)}`,
+        );
+      }
+      if (latePayLines.length > 0) {
+        hints.push(
+          `Оплачено за прошлый период: ${latePayLines.length} поз. на ${(latePayEarnSumMinor(latePayLines) / 100).toFixed(2)}`,
         );
       }
     }
@@ -3906,22 +4432,43 @@ export class PayrollService {
             totalMinor: Math.max(0, earnedMinor),
             payableMinor: Math.max(0, earnedMinor),
           };
-    const totalMinor = remainder.totalMinor;
-    const payableMinor = remainder.payableMinor;
+    let totalMinor = remainder.totalMinor;
+    let payableMinor = remainder.payableMinor;
 
-    // Sync payout snap when it disagrees with prior PAID carryOut.
-    // DRAFT: fix snap only (no staff balance). PAID: also recalc carryOut + balance.
+    // Ordinary = month without late-pay / named carry-in lines. Anonymous
+    // orphan (carryIn − Σ lines) joins ordinary; prior overpay credits paid.
+    const latePaySum = latePayEarnSumMinor(latePayLines);
+    const carryInLinesSum = latePayEarnSumMinor(carryInLines);
+    const coverSplit = ordinaryPayableForCover({
+      totalMinor,
+      latePaySumMinor: latePaySum,
+      carryInMinor,
+      carryInLinesSumMinor: carryInLinesSum,
+    });
+    const ordinaryPayableMinor = coverSplit.ordinaryPayableMinor;
+    const linesToCover = mergeCarryLines(carryInLines, latePayLines);
+
+    // Sync payout snap when carry-in or late-pay lines disagree with stored.
+    // DRAFT: fix snap only. PAID: recalc carryOut with settlePaidCarryOutMinor
+    // so visit-month demotion never invents overpay.
     let existingForPreview = existing;
-    if (
+    const storedCarryIn = Math.round(existing?.carryInMinor ?? 0);
+    const storedCarryOutLines = parseCarryLines(
+      (existing as { carryOutLines?: unknown } | null)?.carryOutLines,
+    );
+    const needsCarrySync =
       kind === 'MONTH_SETTLEMENT' &&
       existing &&
-      Math.round(existing.carryInMinor ?? 0) !== Math.round(carryInMinor)
-    ) {
+      (storedCarryIn !== Math.round(carryInMinor) ||
+        latePayLines.length > 0 ||
+        linesToCover.length > 0);
+    if (needsCarrySync && existing) {
       if (existing.status === PayrollPayoutStatus.DRAFT) {
         existingForPreview = await this.prisma.payrollPayout.update({
           where: { id: existing.id },
           data: {
             carryInMinor,
+            carryInLines: carryInLines as object[],
             totalMinor,
             earnedMinor,
             priorPaidMinor,
@@ -3933,7 +4480,23 @@ export class PayrollService {
         const factPaid =
           existing.cardTransferMinor +
           (existing.actualCashMinor ?? existing.cashMinor);
-        const healedCarryOut = payableMinor - factPaid;
+        const covered = coverLatePayWithPayment({
+          ordinaryPayableMinor,
+          lines: linesToCover,
+          paidMinor: factPaid + coverSplit.paidCreditMinor,
+        });
+        const liveCarryOut = covered.carryOutMinor;
+        const healedCarryOut = settlePaidCarryOutMinor({
+          storedCarryOutMinor: existing.carryOutMinor ?? 0,
+          liveCarryOutMinor: liveCarryOut,
+        });
+        // If we refused to shrink (visit demotion), keep prior lines when live shrank.
+        carryOutLinesPreview =
+          healedCarryOut === liveCarryOut
+            ? covered.uncoveredLines
+            : storedCarryOutLines.length > 0
+              ? storedCarryOutLines
+              : covered.uncoveredLines;
         const waveLabel = 'расчёта 15-е';
         const healedHint =
           healedCarryOut === 0
@@ -3941,14 +4504,19 @@ export class PayrollService {
             : healedCarryOut > 0
               ? `недоплата ${(healedCarryOut / 100).toFixed(2)} с ${waveLabel} ${range.from}–${range.to}`
               : `переплата ${(Math.abs(healedCarryOut) / 100).toFixed(2)} с ${waveLabel} ${range.from}–${range.to}`;
+        // Do not rewrite earned/total on PAID when visit-month demotion shrunk
+        // the live report — sheet «к выплате» must not invent overpay.
+        const demotedVisitMonth = earnedMinor < (existing.earnedMinor ?? 0);
         existingForPreview = await this.prisma.payrollPayout.update({
           where: { id: existing.id },
           data: {
             carryInMinor,
+            carryInLines: carryInLines as object[],
             carryOutMinor: healedCarryOut,
-            totalMinor,
-            earnedMinor,
-            priorPaidMinor,
+            carryOutLines: carryOutLinesPreview as object[],
+            ...(demotedVisitMonth
+              ? {}
+              : { totalMinor, earnedMinor, priorPaidMinor }),
           },
           include: { user: true },
         });
@@ -3968,6 +4536,22 @@ export class PayrollService {
         hints.push(
           'Перенос выплаты синхронизирован с прошлым расчётом 15-го — баланс пересчитан',
         );
+      }
+    }
+
+    // PAID sheet: never show «к выплате» below fact+carryOut after demotion.
+    if (
+      existingForPreview?.status === PayrollPayoutStatus.PAID &&
+      kind === 'MONTH_SETTLEMENT'
+    ) {
+      const snap = existingForPreview;
+      const factPaid =
+        snap.cardTransferMinor + (snap.actualCashMinor ?? snap.cashMinor);
+      const snapPayable = factPaid + Math.max(0, snap.carryOutMinor ?? 0);
+      if (earnedMinor < (snap.earnedMinor ?? 0) || payableMinor < snapPayable) {
+        earnedMinor = Math.max(earnedMinor, snap.earnedMinor ?? 0);
+        totalMinor = Math.max(totalMinor, snap.totalMinor ?? 0);
+        payableMinor = Math.max(payableMinor, snapPayable);
       }
     }
 
@@ -4018,6 +4602,10 @@ export class PayrollService {
             userId,
             range.from,
             carryInMinor,
+            {
+              carryInLines,
+              carryOutLines: carryOutLinesPreview,
+            },
           )
         : undefined;
 
@@ -4038,6 +4626,8 @@ export class PayrollService {
       carryInMinor,
       carryHint,
       carryBreakdown,
+      latePayLines: kind === 'MONTH_SETTLEMENT' ? latePayLines : undefined,
+      carryInLines: kind === 'MONTH_SETTLEMENT' ? carryInLines : undefined,
       payableMinor,
       staffDebtMinor,
       currency: summary.currency,
@@ -4381,22 +4971,23 @@ export class PayrollService {
         `Карта+касса (${(paid / 100).toFixed(2)}) больше «к выплате» (${(payable / 100).toFixed(2)}) более чем на ${(PAYOUT_OVERPAY_TOLERANCE_MINOR / 100).toFixed(2)} BYN (округление). Чтобы выдать больше — добавьте премию.`,
       );
     }
-    const carryOutMinor = payable - paid;
     const kind =
       input.kind === 'ADVANCE_HALF'
         ? PrismaPayoutKind.ADVANCE_HALF
         : PrismaPayoutKind.MONTH_SETTLEMENT;
     const isSettlement = kind === PrismaPayoutKind.MONTH_SETTLEMENT;
 
-    const waveLabel =
-      input.kind === 'ADVANCE_HALF' ? 'аванса 25-е' : 'расчёта 15-е';
-    const carryHint =
-      !isSettlement || carryOutMinor === 0
-        ? null
-        : carryOutMinor > 0
-          ? `недоплата ${(carryOutMinor / 100).toFixed(2)} с ${waveLabel} ${preview.periodFrom}–${preview.periodTo}`
-          : `переплата ${(Math.abs(carryOutMinor) / 100).toFixed(2)} с ${waveLabel} ${preview.periodFrom}–${preview.periodTo}`;
-
+    const latePayLines = preview.latePayLines ?? [];
+    const carryInLines = preview.carryInLines ?? [];
+    const latePaySum = latePayEarnSumMinor(latePayLines);
+    const carryInLinesSum = latePayEarnSumMinor(carryInLines);
+    const coverSplit = ordinaryPayableForCover({
+      totalMinor: preview.totalMinor,
+      latePaySumMinor: latePaySum,
+      carryInMinor: preview.carryInMinor ?? 0,
+      carryInLinesSumMinor: carryInLinesSum,
+    });
+    const linesToCover = mergeCarryLines(carryInLines, latePayLines);
     const periodFrom = dateOnly(preview.periodFrom);
     const periodTo = dateOnly(preview.periodTo);
     const existing = await this.findPayoutForWave(
@@ -4410,6 +5001,46 @@ export class PayrollService {
       await this.assertPayoutNotStale(existing, input.expectedUpdatedAt);
     }
     const amendingPaid = existing?.status === PayrollPayoutStatus.PAID;
+    const covered = isSettlement
+      ? coverLatePayWithPayment({
+          ordinaryPayableMinor: coverSplit.ordinaryPayableMinor,
+          lines: linesToCover,
+          paidMinor: paid + coverSplit.paidCreditMinor,
+        })
+      : {
+          uncoveredLines: [] as import('@fitgo/shared-types').PayrollCarryLine[],
+          carryOutMinor: 0,
+          orphanMinor: 0,
+        };
+    const liveCarryOut = isSettlement ? covered.carryOutMinor : 0;
+    const storedCarryOutLines = parseCarryLines(
+      (existing as { carryOutLines?: unknown } | null)?.carryOutLines,
+    );
+    const carryOutMinor = isSettlement
+      ? amendingPaid
+        ? settlePaidCarryOutMinor({
+            storedCarryOutMinor: existing?.carryOutMinor ?? 0,
+            liveCarryOutMinor: liveCarryOut,
+          })
+        : liveCarryOut
+      : 0;
+    const carryOutLines = isSettlement
+      ? carryOutMinor === liveCarryOut
+        ? covered.uncoveredLines
+        : storedCarryOutLines.length > 0
+          ? storedCarryOutLines
+          : covered.uncoveredLines
+      : [];
+    const carryInLinesSnap = isSettlement ? carryInLines : [];
+
+    const waveLabel =
+      input.kind === 'ADVANCE_HALF' ? 'аванса 25-е' : 'расчёта 15-е';
+    const carryHint =
+      !isSettlement || carryOutMinor === 0
+        ? null
+        : carryOutMinor > 0
+          ? `недоплата ${(carryOutMinor / 100).toFixed(2)} с ${waveLabel} ${preview.periodFrom}–${preview.periodTo}`
+          : `переплата ${(Math.abs(carryOutMinor) / 100).toFixed(2)} с ${waveLabel} ${preview.periodFrom}–${preview.periodTo}`;
     const data = {
       earnedMinor: preview.earnedMinor,
       priorPaidMinor: preview.priorPaidMinor,
@@ -4420,6 +5051,8 @@ export class PayrollService {
       carryInMinor: preview.carryInMinor,
       // Advance: do not park under/over in staff balance (fact deducted on 15th).
       carryOutMinor: isSettlement ? carryOutMinor : 0,
+      carryInLines: isSettlement ? (carryInLinesSnap as object[]) : undefined,
+      carryOutLines: isSettlement ? (carryOutLines as object[]) : undefined,
       currency: preview.currency,
       status: PayrollPayoutStatus.PAID,
       paidAt: amendingPaid ? (existing.paidAt ?? new Date()) : new Date(),
@@ -4655,6 +5288,7 @@ export class PayrollService {
     beforePeriodFromIso: string,
   ): Promise<{
     carryOutMinor: number;
+    carryOutLines: import('@fitgo/shared-types').PayrollCarryLine[];
     periodFrom: string;
     periodTo: string;
   } | null> {
@@ -4670,6 +5304,7 @@ export class PayrollService {
       orderBy: { periodFrom: 'desc' },
       select: {
         carryOutMinor: true,
+        carryOutLines: true,
         periodFrom: true,
         periodTo: true,
       },
@@ -4677,6 +5312,7 @@ export class PayrollService {
     if (!row) return null;
     return {
       carryOutMinor: row.carryOutMinor,
+      carryOutLines: parseCarryLines(row.carryOutLines),
       periodFrom: utcDateKey(row.periodFrom),
       periodTo: utcDateKey(row.periodTo),
     };
@@ -4703,6 +5339,10 @@ export class PayrollService {
     userId: string,
     beforePeriodFromIso: string,
     carryInMinor: number,
+    lines?: {
+      carryInLines?: import('@fitgo/shared-types').PayrollCarryLine[];
+      carryOutLines?: import('@fitgo/shared-types').PayrollCarryLine[];
+    },
   ): Promise<PayrollCarryBreakdown> {
     const before = dateOnly(beforePeriodFromIso);
     const rows = await this.prisma.payrollPayout.findMany({
@@ -4754,6 +5394,8 @@ export class PayrollService {
       priorSettlementCarryOutMinor,
       snapshotMismatch,
       chain,
+      carryInLines: lines?.carryInLines,
+      carryOutLines: lines?.carryOutLines,
     };
   }
 
@@ -4812,6 +5454,8 @@ export class PayrollService {
     actualCashMinor?: number;
     carryInMinor?: number;
     carryOutMinor?: number;
+    carryInLines?: unknown;
+    carryOutLines?: unknown;
     currency: string;
     status: PayrollPayoutStatus;
     paidAt: Date | null;
@@ -4821,6 +5465,8 @@ export class PayrollService {
     createdById?: string;
     user: { firstName: string; lastName: string };
   }): PayrollPayoutDto {
+    const carryInLines = parseCarryLines(row.carryInLines);
+    const carryOutLines = parseCarryLines(row.carryOutLines);
     return {
       id: row.id,
       userId: row.userId,
@@ -4836,6 +5482,8 @@ export class PayrollService {
       actualCashMinor: row.actualCashMinor ?? row.cashMinor,
       carryInMinor: row.carryInMinor ?? 0,
       carryOutMinor: row.carryOutMinor ?? 0,
+      carryInLines: carryInLines.length ? carryInLines : undefined,
+      carryOutLines: carryOutLines.length ? carryOutLines : undefined,
       currency: row.currency,
       status: row.status as PayrollPayoutDto['status'],
       paidAt: row.paidAt?.toISOString(),
@@ -6097,8 +6745,13 @@ export class PayrollService {
       throw new ForbiddenException('Нет доступа к расчёту ЗП');
     }
 
-    const [summary, staffDebt, allPayouts, unpaidItems, unpaidSalesMinor, balance] =
-      await Promise.all([
+    const [
+      summary,
+      staffDebt,
+      allPayouts,
+      unpaidItems,
+      unpaidSalesMinor,
+    ] = await Promise.all([
         this.getPeriodSummary(clubId, user.sub, from, to),
         this.resolveStaffClientDebt(clubId, user.sub),
         this.listPayouts(clubId, user.sub),
@@ -6117,10 +6770,6 @@ export class PayrollService {
               .sellerOpenUnpaidMinor(clubId, user.sub, to)
               .catch(() => 0)
           : Promise.resolve(undefined as number | undefined),
-        this.prisma.payrollStaffBalance.findUnique({
-          where: { clubId_userId: { clubId, userId: user.sub } },
-          select: { balanceMinor: true },
-        }),
       ]);
 
     const fromT = new Date(`${from}T00:00:00`).getTime();
@@ -6159,11 +6808,35 @@ export class PayrollService {
       from,
     );
 
+    const latePayLines = carryLinesFromLatePayUnits(
+      summary.workUnits,
+      from,
+    );
+    // Prior settlement only (strictly before this period) — never this month's
+    // own carryOut, or late-pay lines would double with «Перенос».
+    const priorSettlement = await this.findPriorSettlement(
+      clubId,
+      user.sub,
+      from,
+    );
+    // Prefer prior PAID settlement; summary already mirrors it. Never use live
+    // staff balance here — after this month is paid it holds this month's
+    // carryOut and would double late-pay with «начислено + перенос».
+    const carryInMinor = priorSettlement
+      ? priorSettlement.carryOutMinor
+      : (summary.carryInMinor ?? 0);
+    const carryInLines = priorSettlement?.carryOutLines?.length
+      ? priorSettlement.carryOutLines
+      : summary.carryInLines;
+
     return {
       summary,
       staffDebt,
       payoutsInPeriod,
-      carryInMinor: balance?.balanceMinor ?? 0,
+      carryInMinor,
+      carryInLines:
+        carryInLines && carryInLines.length ? carryInLines : undefined,
+      latePayLines: latePayLines.length ? latePayLines : undefined,
       unconfirmedCount,
       unpaidCount,
       unpaidSalesMinor:
@@ -7072,17 +7745,26 @@ export class PayrollService {
 
   /**
    * Fill earnMinor / ratePercent on PT+SPA+GROUP lines for the payroll table.
-   * Mirrors calcMotivationFromProfile (and legacy rates) per unit.
-   * Annotates untrusted rows too (display); totals still use payrollTrusted only.
+   * Only payrollTrusted rows get earn (demoted «оплачено позже» stay empty).
+   * Demoted visits still count toward PT volume so PAID month ladder % holds.
    */
   private annotateUnitEarnings(
     units: WorkUnit[],
     rates: MotivationRateDto[],
     profile?: StaffPayProfile,
   ): void {
+    const countsForPtVolume = (u: WorkUnit) =>
+      u.payrollTrusted ||
+      Boolean(
+        u.trustHints?.some((h) =>
+          h.startsWith(PAYROLL_PAID_LATER_HINT_PREFIX),
+        ),
+      );
+
     if (!profile) {
       for (const u of units) {
         if (u.kind !== 'SPA' && u.kind !== 'PT' && u.kind !== 'GROUP') continue;
+        if (!u.payrollTrusted) continue;
         if (u.isComplimentary) continue;
         const rate = this.pickRate(u, rates);
         if (!rate) continue;
@@ -7098,7 +7780,6 @@ export class PayrollService {
       return;
     }
 
-    const trusted = units.filter((u) => u.payrollTrusted);
     const slices = allPaySlices(profile);
     const hasReformerScheme = slices.some((s) => s.track === 'REFORMER');
     const asdRateMinor = Math.max(
@@ -7120,11 +7801,14 @@ export class PayrollService {
       if (u.roomKey === 'REFORMER' && u.isReformerPersonal) return false;
       return true;
     };
-    const ptMonthCount = trusted.filter((u) => isPtLadderUnit(u)).length;
+    const ptMonthCount = units.filter(
+      (u) => countsForPtVolume(u) && isPtLadderUnit(u),
+    ).length;
     const paidVisitLadder = this.paidVisitGroupLadder(profile, ptMonthCount);
 
     if (asdRateMinor > 0) {
       for (const u of units) {
+        if (!u.payrollTrusted) continue;
         if (!u.isAsd || u.quantity < 1) continue;
         if (paidAsdIds.has(u.id)) continue;
         paidAsdIds.add(u.id);
@@ -7134,6 +7818,7 @@ export class PayrollService {
 
     if (ptAllSportsRate > 0) {
       for (const u of units) {
+        if (!u.payrollTrusted) continue;
         if (u.kind !== 'PT' || !u.isPtAllSports || u.isComplimentary) continue;
         if (paidPtAllSportsIds.has(u.id)) continue;
         paidPtAllSportsIds.add(u.id);
@@ -7142,6 +7827,7 @@ export class PayrollService {
     }
 
     for (const u of units) {
+      if (!u.payrollTrusted) continue;
       if (u.kind !== 'GROUP' || !u.isPaidVisitGroup || u.isAsd) continue;
       const earned = resolvePaidVisitGroupEarnMinor({
         priceMinor: u.priceMinor,
@@ -7156,7 +7842,7 @@ export class PayrollService {
 
     for (const slice of slices) {
       if (slice.track === 'GROUP_TRAINER') {
-        for (const u of units.filter((x) => x.kind === 'GROUP')) {
+        for (const u of units.filter((x) => x.kind === 'GROUP' && x.payrollTrusted)) {
           if (u.isAsd) continue;
           if (u.isPaidVisitGroup) continue;
           if (u.roomKey === 'REFORMER') continue;
@@ -7190,7 +7876,10 @@ export class PayrollService {
             ? slice.groupRateTiers
             : DEFAULT_REFORMER_RATE_TIERS;
         for (const u of units.filter(
-          (x) => x.kind === 'GROUP' && x.roomKey === 'REFORMER',
+          (x) =>
+            x.kind === 'GROUP' &&
+            x.roomKey === 'REFORMER' &&
+            x.payrollTrusted,
         )) {
           if (u.isAsd) continue;
           if (u.quantity < 1) continue;
@@ -7206,6 +7895,7 @@ export class PayrollService {
         if (refPct > 0) {
           for (const u of units.filter(
             (x) =>
+              x.payrollTrusted &&
               x.kind === 'PT' &&
               (x.isReformerPersonal || x.roomKey === 'REFORMER') &&
               !x.isComplimentary &&
@@ -7221,7 +7911,9 @@ export class PayrollService {
       }
 
       if (slice.track === 'SPA') {
-        for (const u of units.filter((x) => x.kind === 'SPA')) {
+        for (const u of units.filter(
+          (x) => x.kind === 'SPA' && x.payrollTrusted,
+        )) {
           const partnerBio = workUnitIsSpaPartnerBio(u);
           if (u.isComplimentary && !partnerBio) continue;
           if (partnerBio) {
@@ -7251,13 +7943,13 @@ export class PayrollService {
           !(hasReformerScheme && x.isReformerPersonal) &&
           !(hasReformerScheme && x.roomKey === 'REFORMER') &&
           !(x.roomKey === 'REFORMER' && x.isReformerPersonal);
-        // Ladder % from trusted volume; annotate every matching line for UI.
+        // Ladder % from volume incl. demoted paid-later; earn only on trusted.
         const pct = resolvePtPercent(
-          trusted.filter(ptFilter).length,
+          units.filter((x) => countsForPtVolume(x) && ptFilter(x)).length,
           slice.ptPercentTiers,
         );
         const catalog = slice.ptSessionPriceMinor ?? 0;
-        for (const u of units.filter(ptFilter)) {
+        for (const u of units.filter((x) => x.payrollTrusted && ptFilter(x))) {
           if (u.isComplimentary) continue;
           const price =
             u.priceMinor != null && u.priceMinor > 0 ? u.priceMinor : catalog;
@@ -7496,7 +8188,13 @@ export class PayrollService {
     rates: MotivationRateDto[],
     profileForDay: (isoDay: string) => StaffPayProfile | undefined,
   ): void {
-    const trusted = units.filter((u) => u.payrollTrusted);
+    const countsForPtVolume = (u: WorkUnit) =>
+      u.payrollTrusted ||
+      Boolean(
+        u.trustHints?.some((h) =>
+          h.startsWith(PAYROLL_PAID_LATER_HINT_PREFIX),
+        ),
+      );
     const isPtLadderUnit = (u: WorkUnit, dayProfile?: StaffPayProfile) => {
       if (u.kind !== 'PT' || u.isPtAllSports) return false;
       const hasReformer = allPaySlices(dayProfile).some(
@@ -7507,14 +8205,17 @@ export class PayrollService {
       if (u.roomKey === 'REFORMER' && u.isReformerPersonal) return false;
       return true;
     };
-    const ptMonthCount = trusted.filter((u) =>
-      isPtLadderUnit(u, profileForDay(u.occurredAt.slice(0, 10))),
+    const ptMonthCount = units.filter(
+      (u) =>
+        countsForPtVolume(u) &&
+        isPtLadderUnit(u, profileForDay(u.occurredAt.slice(0, 10))),
     ).length;
     const paidAsdIds = new Set<string>();
     const paidPtAllSportsIds = new Set<string>();
 
     for (const u of units) {
       if (u.kind !== 'SPA' && u.kind !== 'PT' && u.kind !== 'GROUP') continue;
+      if (!u.payrollTrusted) continue;
       const partnerBio = workUnitIsSpaPartnerBio(u);
       if (u.isComplimentary && !partnerBio) continue;
       const day = u.occurredAt.slice(0, 10);

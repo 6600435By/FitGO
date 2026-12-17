@@ -155,6 +155,28 @@ function CarryRemainderPanel({
           {row.carryInMinor !== 0 ? (
             <li>Входящий перенос: {money(row.carryInMinor, currency)}</li>
           ) : null}
+          {(row.carryInLines?.length ||
+            breakdown?.carryInLines?.length) ? (
+            <li className="text-slate-500">
+              {(row.carryInLines ?? breakdown?.carryInLines ?? []).map((l) => (
+                <div key={l.id}>
+                  {l.visitDay.slice(8)}.{l.visitDay.slice(5, 7)} ·{' '}
+                  {l.clientName ?? '—'} · {l.serviceName} ·{' '}
+                  {money(l.earnMinor, currency)}
+                </div>
+              ))}
+            </li>
+          ) : null}
+          {(row.latePayLines?.length ?? 0) > 0 ? (
+            <li className="text-sky-300/90">
+              Оплачено за прошлый период:{' '}
+              {money(
+                row.latePayLines!.reduce((s, l) => s + l.earnMinor, 0),
+                currency,
+              )}{' '}
+              ({row.latePayLines!.length} поз.)
+            </li>
+          ) : null}
           <li className="text-emerald-300/90">
             К выплате: {money(row.payableMinor, currency)}
           </li>
@@ -171,6 +193,20 @@ function CarryRemainderPanel({
           ) : (
             <li>Остаток волны: 0</li>
           )}
+          {(breakdown?.carryOutLines?.length ?? 0) > 0 ? (
+            <li className="text-amber-200/80">
+              Непокрытые строки:
+              <ul className="mt-0.5 space-y-0.5 pl-2">
+                {breakdown!.carryOutLines!.map((l) => (
+                  <li key={l.id}>
+                    {l.visitDay.slice(8)}.{l.visitDay.slice(5, 7)} ·{' '}
+                    {l.clientName ?? '—'} · {l.serviceName} ·{' '}
+                    {money(l.earnMinor, currency)}
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ) : null}
         </ul>
       </div>
       {row.kind === 'MONTH_SETTLEMENT' ? (

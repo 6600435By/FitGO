@@ -2348,6 +2348,10 @@ model PayrollPayout {
   carryInMinor      Int                 @default(0)
   /// Balance after payout: payable − (card + actualCash).
   carryOutMinor     Int                 @default(0)
+  /// Unpaid late-pay lines entering this settlement (PayrollCarryLine[]).
+  carryInLines      Json?
+  /// Uncovered late-pay lines after this settlement (PayrollCarryLine[]).
+  carryOutLines     Json?
   currency          String              @default("BYN")
   status            PayrollPayoutStatus @default(DRAFT)
   paidAt            DateTime?
