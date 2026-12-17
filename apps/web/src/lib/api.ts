@@ -60,6 +60,14 @@ import {
   type AppUsageReport,
   type ClubAnalyticsReport,
   type ClubHomeReport,
+  type FinanceAnalyticsReport,
+  type FinanceAnalyticsSettings,
+  type FinanceExpenseEntryDto,
+  type FinanceCustomCategoryDto,
+  type CreateFinanceExpenseDto,
+  type UpdateFinanceExpenseDto,
+  type CreateFinanceCustomCategoryDto,
+  type UpdateFinanceAnalyticsSettingsDto,
   type ManagerEfficiencyBlock,
   type StaffAnalyticsReport,
   type PricingAnalyticsReport,
@@ -129,6 +137,8 @@ export interface AuthUser {
   trainerStaff?: boolean;
   trainerClub?: boolean;
   trainerReformers?: boolean;
+  /** Manager finance analytics access (SA always true on server). */
+  financeAnalyticsEnabled?: boolean;
   roles: UserRole[];
   club?: {
     id: string;
@@ -3302,6 +3312,86 @@ export const api = {
     );
   },
 
+  analyticsFinance: (
+    token: string,
+    params: {
+      from: string;
+      to: string;
+      compare?: AnalyticsCompareMode;
+      cmpFrom?: string;
+      cmpTo?: string;
+      includePay?: boolean;
+    },
+  ) => {
+    const q = new URLSearchParams({
+      from: params.from,
+      to: params.to,
+    });
+    if (params.compare) q.set('compare', params.compare);
+    if (params.cmpFrom) q.set('cmpFrom', params.cmpFrom);
+    if (params.cmpTo) q.set('cmpTo', params.cmpTo);
+    if (params.includePay) q.set('includePay', '1');
+    return request<FinanceAnalyticsReport>(
+      `/super-admin/analytics/finance?${q}`,
+      {},
+      token,
+    );
+  },
+
+  analyticsFinanceSettings: (token: string) =>
+    request<{
+      settings: FinanceAnalyticsSettings;
+      settingsAreDefault: boolean;
+    }>(`/super-admin/analytics/finance/settings`, {}, token),
+
+  analyticsFinancePutSettings: (
+    token: string,
+    body: UpdateFinanceAnalyticsSettingsDto,
+  ) =>
+    request<FinanceAnalyticsSettings>(
+      `/super-admin/analytics/finance/settings`,
+      { method: 'PUT', body: JSON.stringify(body) },
+      token,
+    ),
+
+  analyticsFinanceCreateExpense: (
+    token: string,
+    body: CreateFinanceExpenseDto,
+  ) =>
+    request<FinanceExpenseEntryDto>(
+      `/super-admin/analytics/finance/expenses`,
+      { method: 'POST', body: JSON.stringify(body) },
+      token,
+    ),
+
+  analyticsFinanceUpdateExpense: (
+    token: string,
+    id: string,
+    body: UpdateFinanceExpenseDto,
+  ) =>
+    request<FinanceExpenseEntryDto>(
+      `/super-admin/analytics/finance/expenses/${id}`,
+      { method: 'PATCH', body: JSON.stringify(body) },
+      token,
+    ),
+
+  analyticsFinanceDeleteExpense: (token: string, id: string) =>
+    request<{ ok: true }>(
+      `/super-admin/analytics/finance/expenses/${id}`,
+      { method: 'DELETE' },
+      token,
+    ),
+
+  analyticsFinanceCreateCategory: (
+    token: string,
+    body: CreateFinanceCustomCategoryDto,
+  ) =>
+    request<FinanceCustomCategoryDto>(
+      `/super-admin/analytics/finance/categories`,
+      { method: 'POST', body: JSON.stringify(body) },
+      token,
+    ),
+
   analyticsNomenclature: (
     token: string,
     params: {
@@ -5077,6 +5167,20 @@ export const api = {
       {
         method: 'PATCH',
         body: JSON.stringify({ excludeFromPayrollMotivation }),
+      },
+      token,
+    ),
+
+  superAdminSetFinanceAnalyticsAccess: (
+    token: string,
+    userId: string,
+    financeAnalyticsEnabled: boolean,
+  ) =>
+    request<{ userId: string; financeAnalyticsEnabled: boolean }>(
+      `/super-admin/staff/${userId}/finance-analytics`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ financeAnalyticsEnabled }),
       },
       token,
     ),

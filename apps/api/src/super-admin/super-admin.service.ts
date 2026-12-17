@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -1425,6 +1426,33 @@ export class SuperAdminService implements OnModuleInit {
     return admin;
   }
 
+  async setFinanceAnalyticsAccess(
+    actor: JwtPayload,
+    userId: string,
+    financeAnalyticsEnabled: boolean,
+  ): Promise<{ userId: string; financeAnalyticsEnabled: boolean }> {
+    if (!actor.roles.includes(UserRole.SUPER_ADMIN)) {
+      throw new ForbiddenException('Только супер-админ');
+    }
+    const clubId = requireClubId(actor);
+    const target = await this.prisma.user.findFirst({
+      where: { id: userId, clubId },
+      include: { roles: true },
+    });
+    if (!target) throw new NotFoundException('Сотрудник не найден');
+    if (!target.roles.some((r) => r.role === Role.MANAGER)) {
+      throw new BadRequestException('Флаг только для роли управляющего');
+    }
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { financeAnalyticsEnabled },
+    });
+    await this.logAudit(actor, 'FINANCE_ANALYTICS_ACCESS', userId, {
+      financeAnalyticsEnabled,
+    });
+    return { userId, financeAnalyticsEnabled };
+  }
+
   private mapStaff(member: {
     id: string;
     email: string;
@@ -1443,6 +1471,7 @@ export class SuperAdminService implements OnModuleInit {
     archivedAt?: Date | null;
     employmentKind?: 'STAFF' | 'EXTERNAL' | string;
     excludeFromPayrollMotivation?: boolean;
+    financeAnalyticsEnabled?: boolean;
     createdAt: Date;
     roles: Array<{ role: Role }>;
   }) {
@@ -1477,6 +1506,7 @@ export class SuperAdminService implements OnModuleInit {
         member.employmentKind === 'EXTERNAL' ? 'EXTERNAL' : 'STAFF',
       excludeFromPayrollMotivation:
         member.excludeFromPayrollMotivation ?? false,
+      financeAnalyticsEnabled: member.financeAnalyticsEnabled ?? false,
       createdAt: member.createdAt.toISOString(),
     };
   }

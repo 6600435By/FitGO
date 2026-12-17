@@ -717,6 +717,22 @@ export class ClubAnalyticsService {
     };
   }
 
+  /** Public money aggregate for finance analytics (same rules as club tab). */
+  async moneyAgg(
+    clubId: string,
+    from: string,
+    to: string,
+    filters: AnalyticsMoneyFilters = {},
+  ) {
+    return this.moneyBlock(clubId, from, to, filters);
+  }
+
+  /** Open client+staff debt snapshot (same as club analytics). */
+  async openDebtMinor(clubId: string): Promise<number> {
+    const snap = await this.debtSnapshot(clubId);
+    return snap.totalMinor;
+  }
+
   private async moneyBlock(
     clubId: string,
     from: string,

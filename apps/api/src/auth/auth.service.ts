@@ -52,6 +52,7 @@ export class AuthService {
     trainerStaff?: boolean;
     trainerClub?: boolean;
     trainerReformers?: boolean;
+    financeAnalyticsEnabled?: boolean;
     roles: { role: Role }[];
     club: {
       id: string;
@@ -77,6 +78,7 @@ export class AuthService {
       trainerStaff: Boolean(user.trainerStaff),
       trainerClub: Boolean(user.trainerClub),
       trainerReformers: Boolean(user.trainerReformers),
+      financeAnalyticsEnabled: Boolean(user.financeAnalyticsEnabled),
       roles,
       club: user.club
         ? {

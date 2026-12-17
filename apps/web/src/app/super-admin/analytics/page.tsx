@@ -4,6 +4,7 @@ import type {
   AnalyticsCompareMode,
   AnalyticsDepartment,
   ClubAnalyticsReport,
+  FinanceAnalyticsReport,
   ManagerEfficiencyBlock,
   NomenclatureAnalyticsReport,
   PricingAnalyticsReport,
@@ -16,6 +17,7 @@ import {
   type AnalyticsFilterState,
 } from '@/components/analytics/analytics-filters-bar';
 import { ClubAnalyticsPanel } from '@/components/analytics/club-analytics-panel';
+import { FinanceAnalyticsPanel } from '@/components/analytics/finance-analytics-panel';
 import { MarketPricingPanel } from '@/components/analytics/market-pricing-panel';
 import { MembershipEfficiencyPanel } from '@/components/analytics/membership-efficiency-panel';
 import { NomenclatureAnalyticsPanel } from '@/components/analytics/nomenclature-analytics-panel';
@@ -30,7 +32,7 @@ import {
   RefetchOverlay,
 } from '@/components/ui/refetch-overlay';
 import { api } from '@/lib/api';
-import { getToken, getUser } from '@/lib/auth';
+import { getToken, getUser, patchStoredUser } from '@/lib/auth';
 import { hasExplicitQuery } from '@/lib/use-view-memory';
 import {
   readViewMemory,
@@ -38,7 +40,13 @@ import {
 } from '@/lib/view-memory';
 import { UserRole } from '@fitgo/shared-types';
 
-type Tab = 'club' | 'staff' | 'market' | 'nomenclature' | 'memberships';
+type Tab =
+  | 'club'
+  | 'finance'
+  | 'staff'
+  | 'market'
+  | 'nomenclature'
+  | 'memberships';
 
 function isoDate(d: Date) {
   const y = d.getFullYear();
@@ -200,12 +208,19 @@ function AnalyticsInner() {
     payment: searchParams.get('payment') || '',
     q: searchParams.get('q') || '',
   };
+  const sessionUser = getUser();
   const isSuperAdmin = Boolean(
-    getUser()?.roles?.includes(UserRole.SUPER_ADMIN),
+    sessionUser?.roles?.includes(UserRole.SUPER_ADMIN),
   );
+  const [financeAccess, setFinanceAccess] = useState(
+    Boolean(sessionUser?.financeAnalyticsEnabled),
+  );
+  const canSeeFinance = isSuperAdmin || financeAccess;
 
   const [showPay, setShowPay] = useState(false);
   const [club, setClub] = useState<ClubAnalyticsReport | null>(null);
+  const [finance, setFinance] = useState<FinanceAnalyticsReport | null>(null);
+  const [financeBusy, setFinanceBusy] = useState(false);
   const [staffAll, setStaffAll] = useState<StaffAnalyticsReport | null>(null);
   const [market, setMarket] = useState<PricingAnalyticsReport | null>(null);
   const [nomenclature, setNomenclature] =
@@ -218,8 +233,10 @@ function AnalyticsInner() {
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [marketReload, setMarketReload] = useState(0);
+  const [financeReload, setFinanceReload] = useState(0);
 
   const clubCache = useRef(new Map<string, ClubAnalyticsReport>());
+  const financeCache = useRef(new Map<string, FinanceAnalyticsReport>());
   const staffCache = useRef(new Map<string, StaffAnalyticsReport>());
   const marketCache = useRef(new Map<string, PricingAnalyticsReport>());
   const nomenclatureCache = useRef(
@@ -231,6 +248,19 @@ function AnalyticsInner() {
 
   useEffect(() => {
     setShowPay(readPayVisibility());
+  }, []);
+
+  useEffect(() => {
+    const token = getToken();
+    if (!token) return;
+    void api
+      .me(token)
+      .then((u) => {
+        const enabled = Boolean(u.financeAnalyticsEnabled);
+        patchStoredUser({ financeAnalyticsEnabled: enabled });
+        setFinanceAccess(enabled);
+      })
+      .catch(() => undefined);
   }, []);
 
   const setParams = useCallback(
@@ -280,7 +310,35 @@ function AnalyticsInner() {
           if (!cancelled) setLoading(false);
           return;
         }
-        if (tab === 'club') {
+        if (tab === 'finance') {
+          if (!canSeeFinance) {
+            if (!cancelled) {
+              setFinance(null);
+              setLoading(false);
+            }
+            return;
+          }
+          const key = `${from}|${to}|${compare}|pay:${showPay ? 1 : 0}`;
+          const hit = financeCache.current.get(key);
+          if (hit) {
+            if (!cancelled) {
+              setFinance(hit);
+              setLoading(false);
+            }
+            return;
+          }
+          setLoading(true);
+          const data = await api.analyticsFinance(token, {
+            from,
+            to,
+            compare,
+            includePay: showPay,
+          });
+          if (!cancelled) {
+            financeCache.current.set(key, data);
+            setFinance(data);
+          }
+        } else if (tab === 'club') {
           const key = clubCacheKey(from, to, compare, showPay, filters);
           const hit = clubCache.current.get(key);
           if (hit) {
@@ -373,6 +431,7 @@ function AnalyticsInner() {
         if (!cancelled) {
           setError(e instanceof Error ? e.message : 'Ошибка загрузки');
           if (tab === 'club') setClub(null);
+          else if (tab === 'finance') setFinance(null);
           else if (tab === 'market') setMarket(null);
           else if (tab === 'nomenclature') setNomenclature(null);
           else setStaffAll(null);
@@ -392,6 +451,8 @@ function AnalyticsInner() {
     compare,
     showPay,
     marketReload,
+    financeReload,
+    canSeeFinance,
     filters.segment,
     filters.employee,
     filters.performer,
@@ -483,22 +544,35 @@ function AnalyticsInner() {
       <div className="flex flex-wrap gap-2">
         {(
           [
-            { id: 'club' as const, label: 'Клуб', superOnly: false },
-            { id: 'staff' as const, label: 'Персонал', superOnly: false },
+            { id: 'club' as const, label: 'Клуб', gate: 'all' as const },
+            {
+              id: 'finance' as const,
+              label: 'Финансы',
+              gate: 'finance' as const,
+            },
+            { id: 'staff' as const, label: 'Персонал', gate: 'all' as const },
             {
               id: 'nomenclature' as const,
               label: 'Номенклатура',
-              superOnly: false,
+              gate: 'all' as const,
             },
-            { id: 'market' as const, label: 'Рынок и цены', superOnly: false },
+            {
+              id: 'market' as const,
+              label: 'Рынок и цены',
+              gate: 'all' as const,
+            },
             {
               id: 'memberships' as const,
               label: 'Абонементы',
-              superOnly: true,
+              gate: 'super' as const,
             },
           ] as const
         )
-          .filter((t) => !t.superOnly || isSuperAdmin)
+          .filter((t) => {
+            if (t.gate === 'super') return isSuperAdmin;
+            if (t.gate === 'finance') return canSeeFinance;
+            return true;
+          })
           .map((t) => (
           <button
             key={t.id}
@@ -525,6 +599,7 @@ function AnalyticsInner() {
           onChange={(v) => setParams({ to: v })}
         />
         {(tab === 'club' ||
+          tab === 'finance' ||
           tab === 'market' ||
           tab === 'nomenclature' ||
           tab === 'staff') && (
@@ -549,6 +624,7 @@ function AnalyticsInner() {
               tab !== 'memberships' &&
               !!(
                 (tab === 'club' && club) ||
+                (tab === 'finance' && finance) ||
                 (tab === 'staff' && staffView) ||
                 (tab === 'nomenclature' && nomenclature) ||
                 (tab === 'market' && market)
@@ -584,12 +660,14 @@ function AnalyticsInner() {
             90 дн.
           </button>
         </div>
-        {tab !== 'market' && tab !== 'memberships' && tab !== 'nomenclature' && (
+        {tab !== 'market' &&
+          tab !== 'memberships' &&
+          tab !== 'nomenclature' && (
           <PayVisibilityToggle show={showPay} onChange={setShowPay} />
         )}
       </div>
 
-      {tab !== 'memberships' && (
+      {tab !== 'memberships' && tab !== 'finance' && (
         <AnalyticsFiltersBar
           value={filters}
           onChange={(patch) => {
@@ -655,11 +733,77 @@ function AnalyticsInner() {
         tab !== 'memberships' &&
         !(tab === 'staff' && staffView) &&
         !(tab === 'club' && club) &&
+        !(tab === 'finance' && finance) &&
         !(tab === 'market' && market) &&
         !(tab === 'nomenclature' && nomenclature) && (
         <div className="flex justify-center py-12">
           <div className="h-8 w-8 animate-spin rounded-full border-2 border-fitgo-500 border-t-transparent" />
         </div>
+      )}
+
+      {tab === 'finance' && !canSeeFinance && (
+        <div className="card text-sm text-slate-400">
+          Финансовая аналитика не включена для вашего профиля.
+        </div>
+      )}
+
+      {tab === 'finance' && canSeeFinance && finance && (
+        <RefetchOverlay busy={loading || financeBusy}>
+          <FinanceAnalyticsPanel
+            report={finance}
+            showPay={showPay}
+            isSuperAdmin={isSuperAdmin}
+            busy={financeBusy}
+            onAddExpense={async (body) => {
+              const token = getToken();
+              if (!token) return;
+              setFinanceBusy(true);
+              try {
+                await api.analyticsFinanceCreateExpense(token, body);
+                financeCache.current.clear();
+                setFinanceReload((n) => n + 1);
+              } finally {
+                setFinanceBusy(false);
+              }
+            }}
+            onDeleteExpense={async (id) => {
+              const token = getToken();
+              if (!token) return;
+              setFinanceBusy(true);
+              try {
+                await api.analyticsFinanceDeleteExpense(token, id);
+                financeCache.current.clear();
+                setFinanceReload((n) => n + 1);
+              } finally {
+                setFinanceBusy(false);
+              }
+            }}
+            onAddCategory={async (name) => {
+              const token = getToken();
+              if (!token) return;
+              setFinanceBusy(true);
+              try {
+                await api.analyticsFinanceCreateCategory(token, { name });
+                financeCache.current.clear();
+                setFinanceReload((n) => n + 1);
+              } finally {
+                setFinanceBusy(false);
+              }
+            }}
+            onSaveSettings={async (body) => {
+              const token = getToken();
+              if (!token) return;
+              setFinanceBusy(true);
+              try {
+                await api.analyticsFinancePutSettings(token, body);
+                financeCache.current.clear();
+                setFinanceReload((n) => n + 1);
+              } finally {
+                setFinanceBusy(false);
+              }
+            }}
+          />
+        </RefetchOverlay>
       )}
 
       {tab === 'memberships' && isSuperAdmin && (

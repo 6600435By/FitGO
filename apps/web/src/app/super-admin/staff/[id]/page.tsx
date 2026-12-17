@@ -7,7 +7,7 @@ import { useParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { StaffPayProfileEditor } from '@/components/payroll/staff-pay-profile-editor';
 import { api } from '@/lib/api';
-import { getToken } from '@/lib/auth';
+import { getToken, getUser } from '@/lib/auth';
 
 type StaffRoleId = 'ADMIN' | 'MANAGER' | 'TRAINER' | 'SPECIALIST' | 'TECH';
 
@@ -39,6 +39,9 @@ function canHaveAppLogin(roles: UserRole[]): boolean {
 
 export default function SuperAdminStaffDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const isSuperAdmin = Boolean(
+    getUser()?.roles?.includes(UserRole.SUPER_ADMIN),
+  );
   const [member, setMember] = useState<StaffMember | null>(null);
   const [password, setPassword] = useState('');
   const [login, setLogin] = useState('');
@@ -418,6 +421,50 @@ export default function SuperAdminStaffDetailPage() {
                 {member.excludeFromPayrollMotivation
                   ? 'Без мотивации ✓'
                   : 'Без мотивации'}
+              </button>
+            </div>
+          ) : null}
+          {isSuperAdmin && member.roles.includes(UserRole.MANAGER) ? (
+            <div>
+              <p className="mb-2 text-xs text-slate-400">
+                Финансовая аналитика — вкладка «Финансы» и ввод статей затрат.
+                По умолчанию выключено
+              </p>
+              <button
+                type="button"
+                disabled={rolesBusy}
+                className={
+                  member.financeAnalyticsEnabled
+                    ? 'btn-primary px-3 py-1.5 text-sm'
+                    : 'btn-secondary px-3 py-1.5 text-sm'
+                }
+                onClick={async () => {
+                  const token = getToken();
+                  if (!token) return;
+                  const next = !member.financeAnalyticsEnabled;
+                  setRolesBusy(true);
+                  try {
+                    await api.superAdminSetFinanceAnalyticsAccess(
+                      token,
+                      id,
+                      next,
+                    );
+                    setMessage(
+                      next
+                        ? 'Финансовая аналитика включена'
+                        : 'Финансовая аналитика выключена',
+                    );
+                    load();
+                  } catch (e) {
+                    setMessage(e instanceof Error ? e.message : 'Ошибка');
+                  } finally {
+                    setRolesBusy(false);
+                  }
+                }}
+              >
+                {member.financeAnalyticsEnabled
+                  ? 'Финансовая аналитика ✓'
+                  : 'Финансовая аналитика'}
               </button>
             </div>
           ) : null}

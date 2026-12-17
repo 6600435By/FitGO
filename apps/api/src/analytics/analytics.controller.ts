@@ -17,12 +17,16 @@ import type {
   AnalyticsCompareMode,
   AnalyticsDepartment,
   BatchUpsertCompetitorPricesDto,
+  CreateFinanceCustomCategoryDto,
+  CreateFinanceExpenseDto,
   HideMarketProductDto,
   MembershipEconomicsSettings,
   MembershipEfficiencyBasis,
   MembershipEfficiencyView,
   MembershipUtilizationSegment,
   PatchSegmentCompetitorDto,
+  UpdateFinanceAnalyticsSettingsDto,
+  UpdateFinanceExpenseDto,
   UpsertCompetitorPriceDto,
   UpsertSaleWindowDto,
   UpsertSegmentCompetitorDto,
@@ -35,6 +39,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import type { JwtPayload } from '../auth/jwt.strategy';
 import { AdminTaskReportService } from './admin-task-report.service';
 import { ClubAnalyticsService } from './club-analytics.service';
+import { FinanceAnalyticsService } from './finance-analytics.service';
 import {
   MembershipEfficiencyService,
   type MembershipProductProfilePatch,
@@ -52,7 +57,83 @@ export class AnalyticsController {
     private readonly taskReport: AdminTaskReportService,
     private readonly pricing: PricingAnalyticsService,
     private readonly memberships: MembershipEfficiencyService,
+    private readonly finance: FinanceAnalyticsService,
   ) {}
+
+  @Get('finance')
+  financeReport(
+    @CurrentUser() user: JwtPayload,
+    @Query('from') from: string,
+    @Query('to') to: string,
+    @Query('compare') compare?: AnalyticsCompareMode,
+    @Query('cmpFrom') cmpFrom?: string,
+    @Query('cmpTo') cmpTo?: string,
+    @Query('includePay') includePay?: string,
+  ) {
+    return this.finance.getReport(user, {
+      from,
+      to,
+      compare,
+      cmpFrom,
+      cmpTo,
+      includePay: includePay === '1' || includePay === 'true',
+    });
+  }
+
+  @Get('finance/settings')
+  financeSettings(@CurrentUser() user: JwtPayload) {
+    return this.finance.getSettings(user);
+  }
+
+  @Put('finance/settings')
+  putFinanceSettings(
+    @CurrentUser() user: JwtPayload,
+    @Body() body: UpdateFinanceAnalyticsSettingsDto,
+  ) {
+    return this.finance.putSettings(user, body);
+  }
+
+  @Get('finance/expenses')
+  financeExpenses(
+    @CurrentUser() user: JwtPayload,
+    @Query('from') from: string,
+    @Query('to') to: string,
+  ) {
+    return this.finance.listEntries(user, from, to);
+  }
+
+  @Post('finance/expenses')
+  createFinanceExpense(
+    @CurrentUser() user: JwtPayload,
+    @Body() body: CreateFinanceExpenseDto,
+  ) {
+    return this.finance.createEntry(user, body);
+  }
+
+  @Patch('finance/expenses/:id')
+  updateFinanceExpense(
+    @CurrentUser() user: JwtPayload,
+    @Param('id') id: string,
+    @Body() body: UpdateFinanceExpenseDto,
+  ) {
+    return this.finance.updateEntry(user, id, body);
+  }
+
+  @Delete('finance/expenses/:id')
+  deleteFinanceExpense(
+    @CurrentUser() user: JwtPayload,
+    @Param('id') id: string,
+  ) {
+    return this.finance.deleteEntry(user, id);
+  }
+
+  @Post('finance/categories')
+  createFinanceCategory(
+    @CurrentUser() user: JwtPayload,
+    @Body() body: CreateFinanceCustomCategoryDto,
+  ) {
+    return this.finance.createCustomCategory(user, body);
+  }
 
   @Get('club')
   clubReport(

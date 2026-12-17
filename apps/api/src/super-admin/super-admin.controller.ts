@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -79,6 +80,23 @@ export class SuperAdminController {
     @Body() dto: UpdateStaffDto,
   ) {
     return this.superAdmin.updateStaff(user, id, dto);
+  }
+
+  /** SUPER_ADMIN only — toggle manager access to finance analytics. */
+  @Patch('staff/:id/finance-analytics')
+  setFinanceAnalyticsAccess(
+    @CurrentUser() user: JwtPayload,
+    @Param('id') id: string,
+    @Body() body: { financeAnalyticsEnabled: boolean },
+  ) {
+    if (typeof body.financeAnalyticsEnabled !== 'boolean') {
+      throw new BadRequestException('financeAnalyticsEnabled boolean');
+    }
+    return this.superAdmin.setFinanceAnalyticsAccess(
+      user,
+      id,
+      body.financeAnalyticsEnabled,
+    );
   }
 
   @Post('staff/:id/archive')

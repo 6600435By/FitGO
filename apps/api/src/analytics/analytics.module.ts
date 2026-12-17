@@ -11,6 +11,7 @@ import { MembershipEfficiencyService } from './membership-efficiency.service';
 import { PricingAnalyticsService } from './pricing-analytics.service';
 import { StaffAnalyticsService } from './staff-analytics.service';
 import { TrainerMonthAnalyticsService } from './trainer-month-analytics.service';
+import { FinanceAnalyticsService } from './finance-analytics.service';
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { TrainerMonthAnalyticsService } from './trainer-month-analytics.service'
     PricingAnalyticsService,
     TrainerMonthAnalyticsService,
     MembershipEfficiencyService,
+    FinanceAnalyticsService,
   ],
   exports: [
     ClubAnalyticsService,
@@ -36,6 +38,7 @@ import { TrainerMonthAnalyticsService } from './trainer-month-analytics.service'
     PricingAnalyticsService,
     TrainerMonthAnalyticsService,
     MembershipEfficiencyService,
+    FinanceAnalyticsService,
   ],
 })
 export class AnalyticsModule {}

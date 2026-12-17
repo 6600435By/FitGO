@@ -593,6 +593,9 @@ model Club {
   providedDiscountMonths ProvidedDiscountMonth[]
   membershipEconomicsSettings MembershipEconomicsSettings?
   membershipProductProfiles MembershipProductProfile[]
+  financeAnalyticsSettings FinanceAnalyticsSettings?
+  financeExpenseCategories FinanceExpenseCategory[]
+  financeExpenseEntries    FinanceExpenseEntry[]
   splitSessions            SplitSession[]
 }
 
@@ -684,6 +687,8 @@ model User {
   employmentKind        StaffEmploymentKind @default(STAFF)
   /// Exclude from payroll motivation / club ЗП report; app login & roles stay.
   excludeFromPayrollMotivation Boolean @default(false)
+  /// Manager may open finance analytics tab (SA always can; default off).
+  financeAnalyticsEnabled Boolean @default(false)
   createdById           String?
   osmiCardId            String?
   osmiBarcode           String?
@@ -3350,6 +3355,61 @@ model MembershipEconomicsSettings {
   updatedBy String?
 
   club Club @relation(fields: [clubId], references: [id], onDelete: Cascade)
+}
+
+/// Club finance analytics targets (USN rate, FOT share thresholds).
+model FinanceAnalyticsSettings {
+  id        String   @id @default(cuid())
+  clubId    String   @unique
+  /// FinanceAnalyticsSettings JSON from @fitgo/shared-types
+  json      Json
+  updatedAt DateTime @updatedAt
+  updatedBy String?
+
+  club Club @relation(fields: [clubId], references: [id], onDelete: Cascade)
+}
+
+/// Custom expense category for club finance journal.
+model FinanceExpenseCategory {
+  id            String   @id @default(cuid())
+  clubId        String
+  name          String
+  /// club_cost | below_result
+  bucket        String   @default("club_cost")
+  reimbursable  Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  createdById   String?
+
+  club    Club                  @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  entries FinanceExpenseEntry[]
+
+  @@index([clubId])
+  @@unique([clubId, name])
+}
+
+/// Manual finance expense / below-result cash movement for a club day.
+model FinanceExpenseEntry {
+  id                String   @id @default(cuid())
+  clubId            String
+  entryDate         DateTime @db.Date
+  /// System FinanceExpenseCode; null when customCategoryId set.
+  code              String?
+  customCategoryId  String?
+  amountMinor       Int
+  note              String?
+  /// Cash spend not visible on bank statement.
+  isCash            Boolean  @default(false)
+  createdById       String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  club           Club                    @relation(fields: [clubId], references: [id], onDelete: Cascade)
+  customCategory FinanceExpenseCategory? @relation(fields: [customCategoryId], references: [id], onDelete: Restrict)
+
+  @@index([clubId, entryDate])
+  @@index([clubId, code, entryDate])
+  @@index([clubId, customCategoryId])
 }
 
 /// Per-SKU membership composition card (quotas, term, access flags).

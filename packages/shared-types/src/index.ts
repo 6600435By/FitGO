@@ -698,6 +698,7 @@ export * from './booking-control';
 export * from './club-schedule';
 export * from './hall-class-snapshot';
 export * from './analytics';
+export * from './finance-analytics';
 export * from './club-home';
 export * from './membership-economics-calc';
 export * from './pricing-analytics';
@@ -1323,6 +1324,8 @@ export interface StaffMember {
   employmentKind?: 'STAFF' | 'EXTERNAL';
   /** Exclude from payroll motivation / club ЗП report; app access kept. */
   excludeFromPayrollMotivation?: boolean;
+  /** Manager may open finance analytics (SA always can; default off). */
+  financeAnalyticsEnabled?: boolean;
   createdAt: string;
 }
 
