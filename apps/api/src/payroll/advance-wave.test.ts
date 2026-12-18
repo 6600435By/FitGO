@@ -3,11 +3,15 @@
  */
 import assert from 'node:assert/strict';
 import {
+  advanceHalfInsideMonth,
+  isFullCalendarMonth,
   payProfileForAdvanceHalf,
   payProfileForCalculation,
   resolveFixedAdvanceMinor,
   resolvePayoutFormSplit,
+  settlementMonthInsideAdvanceHalf,
   settlementRemainderMinor,
+  shouldDropPeriodLockOnSettlementReopen,
   splitAdvanceWave,
   trainerPayFlags,
   type StaffPayProfile,
@@ -262,6 +266,52 @@ import {
   assert.equal(paid.cardMinor, 15_000);
   assert.equal(paid.cashMinor, 85_000);
   assert.equal(paid.manual, false);
+}
+
+{
+  assert.equal(isFullCalendarMonth('2025-10-01', '2025-10-31'), true);
+  assert.equal(isFullCalendarMonth('2025-02-01', '2025-02-28'), true);
+  assert.equal(isFullCalendarMonth('2024-02-01', '2024-02-29'), true);
+  assert.equal(isFullCalendarMonth('2025-10-01', '2025-10-15'), false);
+  assert.equal(isFullCalendarMonth('2025-10-02', '2025-10-31'), false);
+
+  const half = advanceHalfInsideMonth('2025-10-01', '2025-10-31');
+  assert.deepEqual(half, { from: '2025-10-01', to: '2025-10-15' });
+  assert.equal(advanceHalfInsideMonth('2025-10-01', '2025-10-15'), null);
+
+  const full = settlementMonthInsideAdvanceHalf('2025-10-01', '2025-10-15');
+  assert.deepEqual(full, { from: '2025-10-01', to: '2025-10-31' });
+  assert.equal(
+    settlementMonthInsideAdvanceHalf('2025-10-01', '2025-10-31'),
+    null,
+  );
+}
+
+{
+  assert.equal(
+    shouldDropPeriodLockOnSettlementReopen({
+      settlementFrom: '2025-10-01',
+      settlementTo: '2025-10-31',
+      paidAdvances: [],
+    }),
+    true,
+  );
+  assert.equal(
+    shouldDropPeriodLockOnSettlementReopen({
+      settlementFrom: '2025-10-01',
+      settlementTo: '2025-10-31',
+      paidAdvances: [{ periodFrom: '2025-10-01', periodTo: '2025-10-15' }],
+    }),
+    true,
+  );
+  assert.equal(
+    shouldDropPeriodLockOnSettlementReopen({
+      settlementFrom: '2025-10-01',
+      settlementTo: '2025-10-31',
+      paidAdvances: [{ periodFrom: '2025-10-01', periodTo: '2025-10-31' }],
+    }),
+    false,
+  );
 }
 
 console.log('advance-wave.test.ts: ok');

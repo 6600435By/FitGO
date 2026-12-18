@@ -9,12 +9,14 @@ import type {
   StaffPaySummary,
 } from '@fitgo/shared-types';
 import {
+  advanceHalfInsideMonth,
   advanceHalfRange,
   isPayoutOverTolerance,
   monthSettlementRange,
   parseMoneyToMinor,
   PAYOUT_OVERPAY_TOLERANCE_MINOR,
   resolvePayoutFormSplit,
+  settlementMonthInsideAdvanceHalf,
 } from '@fitgo/shared-types';
 import { Banknote, Pencil } from 'lucide-react';
 import { usePathname } from 'next/navigation';
@@ -267,14 +269,57 @@ function CarryRemainderPanel({
   );
 }
 
-/** Fact advance paid (card+cash), not accrued totalMinor. */
+/**
+ * Settlement sheet: fact advance paid (card+cash).
+ * Advance wave (1–15): if amounts typed/saved but not confirmed — hint.
+ */
 function AdvancePaidCell({
   row,
   currency,
+  cardMinor,
+  cashMinor,
 }: {
   row: PayrollPayoutPreview;
   currency: string;
+  /** Live card/cash on the advance wave row (draft inputs). */
+  cardMinor?: number;
+  cashMinor?: number;
 }) {
+  if (row.kind === 'ADVANCE_HALF') {
+    const status = row.existingPayout?.status;
+    if (status === 'PAID') {
+      return <span className="text-slate-500">—</span>;
+    }
+    const filled =
+      (cardMinor ?? 0) > 0 ||
+      (cashMinor ?? 0) > 0 ||
+      (row.existingPayout
+        ? row.existingPayout.cardTransferMinor > 0 ||
+          row.existingPayout.actualCashMinor > 0
+        : false);
+    if (!filled) {
+      return <span className="text-slate-500">—</span>;
+    }
+    if (status === 'DRAFT') {
+      return (
+        <span
+          className="text-[11px] font-semibold uppercase tracking-wide text-sky-300"
+          title="Документ аванса сохранён, ещё не проведён"
+        >
+          Сохранено
+        </span>
+      );
+    }
+    return (
+      <span
+        className="text-[11px] font-semibold uppercase tracking-wide text-amber-200"
+        title="Документ аванса не проведён"
+      >
+        Черновик
+      </span>
+    );
+  }
+
   const paid = row.priorAdvancePaidMinor ?? 0;
   if (!paid && !row.priorAdvanceCardMinor && !row.priorAdvanceCashMinor) {
     return <span className="text-slate-500">—</span>;
@@ -1193,6 +1238,28 @@ export function PayrollPayoutsPanel({
     }
   };
 
+  /** Switch wave without jumping to a different calendar month. */
+  const switchPayKind = (next: PayrollPayoutKind) => {
+    if (next === payKind) return;
+    dropPendingSaves();
+    if (next === 'ADVANCE_HALF') {
+      const half = advanceHalfInsideMonth(periodFrom, periodTo);
+      if (half) {
+        keepRestoredPeriod.current = true;
+        setPeriodFrom(half.from);
+        setPeriodTo(half.to);
+      }
+    } else {
+      const full = settlementMonthInsideAdvanceHalf(periodFrom, periodTo);
+      if (full) {
+        keepRestoredPeriod.current = true;
+        setPeriodFrom(full.from);
+        setPeriodTo(full.to);
+      }
+    }
+    setPayKind(next);
+  };
+
   const reopenToDraft = async (userId: string) => {
     const token = getToken();
     if (!token) return;
@@ -1205,6 +1272,7 @@ export function PayrollPayoutsPanel({
     ) {
       return;
     }
+    dropPendingSaves();
     setBusy(true);
     setMessage('');
     try {
@@ -1426,7 +1494,7 @@ export function PayrollPayoutsPanel({
                     ? 'rounded-md bg-emerald-600/30 px-3 py-1.5 text-xs text-emerald-200'
                     : 'px-3 py-1.5 text-xs text-slate-400'
                 }
-                onClick={() => setPayKind('ADVANCE_HALF')}
+                onClick={() => switchPayKind('ADVANCE_HALF')}
               >
                 25 · Аванс
               </button>
@@ -1437,7 +1505,7 @@ export function PayrollPayoutsPanel({
                     ? 'rounded-md bg-emerald-600/30 px-3 py-1.5 text-xs text-emerald-200'
                     : 'px-3 py-1.5 text-xs text-slate-400'
                 }
-                onClick={() => setPayKind('MONTH_SETTLEMENT')}
+                onClick={() => switchPayKind('MONTH_SETTLEMENT')}
               >
                 15 · Расчёт
               </button>
@@ -1617,7 +1685,7 @@ export function PayrollPayoutsPanel({
               <p className="text-[11px] text-slate-500">
                 {payKind === 'MONTH_SETTLEMENT'
                   ? 'К выплате = заработано − аванс (факт карта+касса) + перенос. Аванс — то, что уже выдали 25-го, не начисление.'
-                  : 'Заработано — начисление волны 1–15; колонка Аванс пуста (это сама выплата 25-го). Перенос к авансу не применяется.'}
+                  : 'Заработано — начисление волны 1–15. В колонке «Аванс» — «Черновик» / «Сохранено», если суммы уже есть, а документ не проведён. Перенос к авансу не применяется.'}
                 {' '}
                 Если карта+касса меньше «к выплате» — останется перенос на следующую выплату.
                 Переплата больше {(PAYOUT_OVERPAY_TOLERANCE_MINOR / 100).toFixed(0)} BYN сверх «к выплате» запрещена — только через премию.
@@ -1778,7 +1846,12 @@ export function PayrollPayoutsPanel({
                               <p className="text-[10px] uppercase text-slate-500">
                                 Аванс
                               </p>
-                              <AdvancePaidCell row={r} currency={currency} />
+                              <AdvancePaidCell
+                                row={r}
+                                currency={currency}
+                                cardMinor={card}
+                                cashMinor={cash}
+                              />
                             </div>
                             <div>
                               <p className="text-[10px] uppercase text-slate-500">
@@ -2128,7 +2201,12 @@ export function PayrollPayoutsPanel({
                             {money(r.earnedMinor, currency)}
                           </td>
                           <td className="px-2 py-2">
-                            <AdvancePaidCell row={r} currency={currency} />
+                            <AdvancePaidCell
+                              row={r}
+                              currency={currency}
+                              cardMinor={card}
+                              cashMinor={cash}
+                            />
                           </td>
                           <td className="px-2 py-2 tabular-nums text-emerald-300">
                             {money(r.payableMinor, currency)}

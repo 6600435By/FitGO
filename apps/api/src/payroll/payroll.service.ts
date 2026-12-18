@@ -13,6 +13,7 @@ import {
   DEFAULT_PT_TIERS,
   DEFAULT_REFORMER_RATE_TIERS,
   monthSettlementRange,
+  shouldDropPeriodLockOnSettlementReopen,
   payProfileForAdvanceHalf,
   payProfileForCalculation,
   payProfileSummary,
@@ -5175,6 +5176,9 @@ export class PayrollService {
     if (!existing || existing.status !== PayrollPayoutStatus.PAID) {
       throw new BadRequestException('Нет подтверждённой выплаты для возврата в черновик');
     }
+    if (existing.kind !== kind) {
+      throw new BadRequestException('Тип выплаты не совпадает с запросом');
+    }
     const periodFrom = dateOnly(preview.periodFrom);
     const periodTo = dateOnly(preview.periodTo);
     const restoreBalance = existing.carryInMinor ?? 0;
@@ -5183,6 +5187,31 @@ export class PayrollService {
       isSettlement && restoreBalance !== 0
         ? `восстановлен перенос до выплаты ${preview.periodFrom}–${preview.periodTo}`
         : null;
+
+    // Keep period lock when a PAID advance occupies the exact same dates
+    // (shared unique key) — reopen settlement must not undo advance.
+    let dropLock = true;
+    if (isSettlement) {
+      const paidAdvancesSameRange = await this.prisma.payrollPayout.findMany({
+        where: {
+          clubId,
+          userId: input.userId,
+          kind: PrismaPayoutKind.ADVANCE_HALF,
+          status: PayrollPayoutStatus.PAID,
+          periodFrom,
+          periodTo,
+        },
+        select: { periodFrom: true, periodTo: true },
+      });
+      dropLock = shouldDropPeriodLockOnSettlementReopen({
+        settlementFrom: preview.periodFrom,
+        settlementTo: preview.periodTo,
+        paidAdvances: paidAdvancesSameRange.map((a) => ({
+          periodFrom: utcDateKey(a.periodFrom),
+          periodTo: utcDateKey(a.periodTo),
+        })),
+      });
+    }
 
     const row = await this.prisma.$transaction(async (tx) => {
       const payout = await tx.payrollPayout.update({
@@ -5218,14 +5247,16 @@ export class PayrollService {
         });
       }
 
-      await tx.payrollPeriodLock.deleteMany({
-        where: {
-          clubId,
-          userId: input.userId,
-          periodFrom,
-          periodTo,
-        },
-      });
+      if (dropLock) {
+        await tx.payrollPeriodLock.deleteMany({
+          where: {
+            clubId,
+            userId: input.userId,
+            periodFrom,
+            periodTo,
+          },
+        });
+      }
 
       return payout;
     });
@@ -5753,7 +5784,8 @@ export class PayrollService {
 
     // «Сохранено» (DRAFT) settlement covering this day: drop a stale lock on
     // the same wave (confirm → draft without lock cleanup) so rates can be
-    // fixed while the report still shows «Период открыт».
+    // fixed while the report still shows «Период открыт». Keep the lock when
+    // a PAID advance shares the exact same dates (shared unique key).
     const openDraft = await this.prisma.payrollPayout.findFirst({
       where: {
         clubId,
@@ -5766,14 +5798,27 @@ export class PayrollService {
       select: { periodFrom: true, periodTo: true },
     });
     if (openDraft) {
-      await this.prisma.payrollPeriodLock.deleteMany({
+      const paidAdvanceSameRange = await this.prisma.payrollPayout.findFirst({
         where: {
           clubId,
           userId,
+          status: PayrollPayoutStatus.PAID,
+          kind: PrismaPayoutKind.ADVANCE_HALF,
           periodFrom: openDraft.periodFrom,
           periodTo: openDraft.periodTo,
         },
+        select: { id: true },
       });
+      if (!paidAdvanceSameRange) {
+        await this.prisma.payrollPeriodLock.deleteMany({
+          where: {
+            clubId,
+            userId,
+            periodFrom: openDraft.periodFrom,
+            periodTo: openDraft.periodTo,
+          },
+        });
+      }
     }
 
     const locks = await this.prisma.payrollPeriodLock.findMany({

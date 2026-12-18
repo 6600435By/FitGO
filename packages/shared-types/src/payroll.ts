@@ -654,6 +654,75 @@ export function monthSettlementRange(year: number, month: number): {
   };
 }
 
+/** True when [from, to] is the 1st through last day of one calendar month. */
+export function isFullCalendarMonth(from: string, to: string): boolean {
+  const y = Number(from.slice(0, 4));
+  const m = Number(from.slice(5, 7));
+  if (!Number.isFinite(y) || !Number.isFinite(m) || m < 1 || m > 12) {
+    return false;
+  }
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const mm = String(m).padStart(2, '0');
+  return (
+    from === `${y}-${mm}-01` &&
+    to === `${y}-${mm}-${String(last).padStart(2, '0')}`
+  );
+}
+
+/**
+ * Settlement accrual window (full calendar month) → advance half 1–15
+ * of the same month. Null when the range is not a full month.
+ */
+export function advanceHalfInsideMonth(
+  periodFrom: string,
+  periodTo: string,
+): { from: string; to: string } | null {
+  if (!isFullCalendarMonth(periodFrom, periodTo)) return null;
+  const y = Number(periodFrom.slice(0, 4));
+  const m = Number(periodFrom.slice(5, 7));
+  return advanceHalfRange(y, m);
+}
+
+/**
+ * Advance half 1–15 → full calendar month of the same month (settlement
+ * accrual window). Null when the range is not exactly days 1–15.
+ */
+export function settlementMonthInsideAdvanceHalf(
+  periodFrom: string,
+  periodTo: string,
+): { from: string; to: string } | null {
+  const y = Number(periodFrom.slice(0, 4));
+  const m = Number(periodFrom.slice(5, 7));
+  if (!Number.isFinite(y) || !Number.isFinite(m) || m < 1 || m > 12) {
+    return null;
+  }
+  const mm = String(m).padStart(2, '0');
+  if (periodFrom !== `${y}-${mm}-01` || periodTo !== `${y}-${mm}-15`) {
+    return null;
+  }
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return {
+    from: `${y}-${mm}-01`,
+    to: `${y}-${mm}-${String(last).padStart(2, '0')}`,
+  };
+}
+
+/**
+ * When reopening MONTH_SETTLEMENT to DRAFT, drop the period lock only if no
+ * PAID ADVANCE_HALF occupies the exact same dates (shared lock key).
+ */
+export function shouldDropPeriodLockOnSettlementReopen(input: {
+  settlementFrom: string;
+  settlementTo: string;
+  paidAdvances: Array<{ periodFrom: string; periodTo: string }>;
+}): boolean {
+  return !input.paidAdvances.some(
+    (a) =>
+      a.periodFrom === input.settlementFrom &&
+      a.periodTo === input.settlementTo,
+  );
+}
+
 export interface TrustExceptionItem {
   id: string;
   kind: WorkUnitKind | 'GROUP_SESSION';
